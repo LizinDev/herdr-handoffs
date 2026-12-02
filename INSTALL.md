@@ -4,8 +4,15 @@ You are installing the `agent.handoffs` Herdr plugin on the user's machine. Work
 the user what each step changes before you change their config files. Ask before you edit `~/.claude/settings.json`,
 `~/.codex/hooks.json` or `~/.config/herdr/config.toml`. Every step can be undone; "Uninstall" at the end says how.
 
-Requirements: Linux, Herdr 0.9.1 or newer (0.9.5 recommended: `herdr --version`, update with `herdr update`), Claude
-Code and/or Codex. No local models are used or needed.
+Requirements: Linux, Herdr 0.9.1 or newer (0.9.5 recommended: `herdr --version`), Claude Code and/or Codex. No local
+models are used or needed. Update Herdr with `herdr update`, or on NixOS through nixpkgs (`nix flake update` and a
+rebuild): `herdr update` doesn't work on Nix installs. Hand-offs only tracks Claude Code and Codex agents. Other agents
+Herdr knows about (opencode, for example) keep working in Herdr but get no hand-off state.
+
+**Home Manager / NixOS:** if any config file below is a symlink into `/nix/store`, don't edit it in place (it's
+read-only). Make the change in the file it comes from in the user's Nix config repo, show them the diff, and let
+them rebuild (`nixos-rebuild switch` or `home-manager switch`). Herdr's plugin registry (`~/.config/herdr/plugins.json`)
+stays writable even when Home Manager owns `config.toml`, so `herdr plugin link` works as usual.
 
 ## 0. Where the repo lives
 
@@ -115,8 +122,13 @@ Apply it with `REPO/bin/handoffs-run refresh` (or restart the Herdr server).
 
 ## 6. Herdr config: keys and sidebar rows (optional)
 
-Read `~/.config/herdr/config.toml` first. Pick `prefix+<key>` combinations that aren't already bound in the user's
-config or Herdr's defaults (`herdr --help` and the default config list them). Append, for example:
+Read `~/.config/herdr/config.toml` first, and check where it lives: `ls -l ~/.config/herdr/config.toml`. If it's a
+symlink into `/nix/store`, Home Manager manages it: find its source in the user's Nix config repo (search it for
+`herdr/config.toml`, usually an `xdg.configFile."herdr/config.toml".source = ...` line) and make the changes below in
+that file instead.
+
+Pick `prefix+<key>` combinations that aren't already bound in the user's config or Herdr's defaults (`herdr --help`
+and the default config list them). Append, for example:
 
 ```toml
 [[keys.command]]
@@ -150,8 +162,9 @@ command = "agent.handoffs.view"
 description = "agent panel: hand-offs first"
 ```
 
-Sidebar agent rows using the plugin's tokens. Merge this into an existing `[ui.sidebar.agents]` table instead of
-adding a second one. Herdr allows at most 16 colour rules per token, and a config with more is rejected as a whole:
+Sidebar agent rows using the plugin's tokens. If the config already has a `[ui.sidebar.agents]` table, merge
+these rows into it instead of adding a second table (TOML rejects a table defined twice, and Herdr then rejects the
+whole config). Herdr allows at most 16 colour rules per token, and a config with more is rejected as a whole:
 
 ```toml
 [ui.sidebar.agents]
@@ -169,8 +182,8 @@ rows = [
 ```
 
 `$ho_lead` only has a value with `agent_marks` on. Without it, use `"state_icon", "agent"` there. Then run
-`herdr server reload-config` and check the end of `~/.config/herdr/herdr-server.log` for a config error (a rejected
-config keeps the previous one).
+`herdr server reload-config` (on Home Manager, after the user's rebuild) and check the end of
+`~/.config/herdr/herdr-server.log` for a config error (a rejected config keeps the previous one).
 
 Tab bar (optional): add
 `{ type = "command", command = "REPO/bin/handoffs-run tabbar", interval_seconds = 5, timeout_seconds = 3 }` to the
@@ -223,5 +236,5 @@ herdr plugin unlink agent.handoffs
 rm ~/.claude/skills/handoffs
 ```
 
-Remove the keys and sidebar rows you added to `config.toml`. The ledger stays in
-`~/.local/state/herdr/plugins/agent.handoffs/`. Delete it if the user wants no trace.
+Remove the keys and sidebar rows you added to `config.toml` (on Home Manager, in its source file, then rebuild).
+The ledger stays in `~/.local/state/herdr/plugins/agent.handoffs/`. Delete it if the user wants no trace.
