@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+/rust/target/
+/bin/handoffs-native
+/bin/handoffs-native.tmp
+/.nix-result
+/result

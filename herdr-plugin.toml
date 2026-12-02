@@ -1,0 +1,105 @@
+id = "agent.handoffs"
+name = "Hand-offs"
+version = "1.0.0"
+min_herdr_version = "0.9.1"
+description = "Watched hand-offs between agents: attempt IDs, ACKs, blocked prompts, Codex limits, a canonical state on the sidebar, a sectioned board with subagents"
+platforms = ["linux"]
+
+# Commands run in the plugin root. bin/handoffs-run starts the native build (bin/handoffs-native, made by
+# bin/build-native, git-ignored) and falls back to the Python package (bin/handoffs: same CLI, same ledger) when the
+# tree has not been built, so a fresh clone still works, only slower.
+
+# Re-apply sidebar tokens after a server restart (Herdr does not persist token metadata).
+[[startup]]
+command = ["/bin/sh", "bin/handoffs-run", "startup"]
+
+# A hand-off's state changes. Panes the ledger does not track exit after one file read.
+[[events]]
+on = "pane.agent_status_changed"
+command = ["/bin/sh", "bin/handoffs-run", "hook"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["/bin/sh", "bin/handoffs-run", "hook"]
+
+[[events]]
+on = "pane.exited"
+command = ["/bin/sh", "bin/handoffs-run", "hook"]
+
+[[events]]
+on = "tab.closed"
+command = ["/bin/sh", "bin/handoffs-run", "hook"]
+
+[[actions]]
+id = "board"
+title = "Hand-offs: board"
+contexts = ["global"]
+command = ["sh", "-c", "exec \"$HERDR_BIN_PATH\" plugin pane open --plugin agent.handoffs --entrypoint board --focus"]
+
+[[actions]]
+id = "jump"
+title = "Hand-offs: go to the agent that needs me"
+contexts = ["global"]
+command = ["/bin/sh", "bin/handoffs-run", "jump"]
+
+[[actions]]
+id = "reply"
+title = "Hand-offs: last reply of the focused agent"
+contexts = ["pane"]
+command = ["sh", "-c", "exec \"$HERDR_BIN_PATH\" plugin pane open --plugin agent.handoffs --entrypoint reply --focus"]
+
+[[actions]]
+id = "start"
+title = "Hand-offs: start a watched hand-off from a brief"
+contexts = ["workspace"]
+command = ["sh", "-c", "exec \"$HERDR_BIN_PATH\" plugin pane open --plugin agent.handoffs --entrypoint start --focus"]
+
+[[actions]]
+id = "close-finished"
+title = "Hand-offs: close finished agent tabs"
+contexts = ["global"]
+command = ["sh", "-c", "exec \"$HERDR_BIN_PATH\" plugin pane open --plugin agent.handoffs --entrypoint close --focus"]
+
+[[actions]]
+id = "view"
+title = "Hand-offs: toggle the agent panel view (delegates and blocked first)"
+contexts = ["global"]
+command = ["/bin/sh", "bin/handoffs-run", "view"]
+
+[[actions]]
+id = "refresh"
+title = "Hand-offs: recheck every hand-off"
+contexts = ["global"]
+command = ["/bin/sh", "bin/handoffs-run", "refresh"]
+
+[[panes]]
+id = "board"
+title = "Hand-offs"
+placement = "popup"
+width = "92%"
+height = "80%"
+command = ["/bin/sh", "bin/handoffs-run", "board"]
+
+[[panes]]
+id = "reply"
+title = "Last reply"
+placement = "popup"
+width = "90%"
+height = "90%"
+command = ["/bin/sh", "bin/handoffs-run", "reply-popup"]
+
+[[panes]]
+id = "start"
+title = "Start a hand-off"
+placement = "popup"
+width = "90%"
+height = 26
+command = ["/bin/sh", "bin/handoffs-run", "start-popup"]
+
+[[panes]]
+id = "close"
+title = "Close finished tabs"
+placement = "popup"
+width = "80%"
+height = 16
+command = ["/bin/sh", "bin/handoffs-run", "close-popup"]

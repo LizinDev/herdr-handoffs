@@ -1,0 +1,5 @@
+#!/bin/sh
+# The manifest's entry point: the native build when it is there, else the Python package (same CLI and ledger).
+d=${0%/*}
+[ -x "$d/handoffs-native" ] && exec "$d/handoffs-native" "$@"
+exec python3 -I "$d/handoffs" "$@"

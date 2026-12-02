@@ -1,0 +1,24 @@
+[package]
+name = "handoffs"
+version = "1.0.0"
+edition = "2021"
+description = "Herdr plugin agent.handoffs: watched hand-offs between agents (native port of the Python package)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "handoffs"
+path = "src/main.rs"
+
+# Few, old, widely used crates (the Python plugin was stdlib only). Exact pins; Cargo.lock is committed.
+[dependencies]
+serde_json = { version = "=1.0.140", features = ["preserve_order"] }
+regex = { version = "=1.11.1", default-features = false, features = ["std", "unicode", "perf"] }
+libc = "=0.2.171"
+serde = "=1.0.219"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

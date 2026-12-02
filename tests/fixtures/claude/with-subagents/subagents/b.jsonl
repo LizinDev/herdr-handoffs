@@ -1,0 +1,1 @@
+{"type": "assistant", "timestamp": "2026-11-07T12:40:00.000Z", "uuid": "u-sb1-2026-11-07T12:40:00.000Z", "message": {"id": "sb1", "model": "claude-haiku-5-5", "role": "assistant", "content": [{"type": "text", "text": "late subagent"}], "usage": {"input_tokens": 7, "output_tokens": 33, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 800}}}

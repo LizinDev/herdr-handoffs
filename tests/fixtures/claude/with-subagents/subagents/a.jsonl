@@ -1,0 +1,2 @@
+{"type": "user", "timestamp": "2026-11-07T12:05:00.000Z", "message": {"role": "user", "content": "sub task"}}
+{"type": "assistant", "timestamp": "2026-11-07T12:06:00.000Z", "uuid": "u-sa1-2026-11-07T12:06:00.000Z", "message": {"id": "sa1", "model": "claude-haiku-5-5", "role": "assistant", "content": [{"type": "text", "text": "subagent says ACK FX-20261107.a1"}], "usage": {"input_tokens": 10, "output_tokens": 222, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 0}}}

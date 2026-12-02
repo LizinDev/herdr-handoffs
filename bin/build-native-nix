@@ -1,0 +1,11 @@
+#!/bin/sh
+# NixOS: build the native plugin with Nix and install it where herdr-plugin.toml runs it (bin/handoffs-native).
+# `.nix-result` is a GC root: it keeps the binary's runtime closure (glibc) alive after `nix-collect-garbage`.
+# Rebuild after a NixOS upgrade if you want the newer glibc; the old one stays until you delete .nix-result.
+set -eu
+cd "$(dirname "$0")/.."
+nix --extra-experimental-features 'nix-command flakes' build "path:$PWD#default" -o .nix-result
+install -m 0755 .nix-result/bin/handoffs bin/handoffs-native.tmp
+mv -f bin/handoffs-native.tmp bin/handoffs-native
+bin/handoffs-native debug parse status >/dev/null || { echo "bin/handoffs-native does not run" >&2; exit 1; }
+echo "bin/handoffs-native: ok"

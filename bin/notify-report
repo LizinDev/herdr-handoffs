@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Fold the notification audit (config "notify_audit", handoffs/audit.py) into the coverage matrix of the research's
+§5.4 (PLG-7): for each state change Herdr saw, which other sources alerted the person too.
+
+    bin/notify-report [--since ISO] [--json] [--file PATH]
+
+Rows: agent kind × change (`needs you` = Herdr status blocked, `turn done` = working → idle/done, `exit` = the
+pane's process exited or the pane closed). Columns: how many such changes Herdr reported, how many also got a plugin
+notification (hand-offs only), a native Claude notification, both, or neither (Herdr's own toast, if the tab was in
+the background, is the only alert). A plugin or native notification with no Herdr change on that pane within the
+window is listed as "not seen by Herdr": an event Herdr does not own. Codex has no notification hook, so its native
+notifications are not in the data. Reads only the audit file; writes nothing.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+BEFORE, AFTER = 30, 300   # a notification belongs to a Herdr change from 30 s before it to 300 s after it
+# Each source's notifications in classes; a class Herdr has no change for ("limited", "contract") is never matched
+# to one, and an unknown native type is not matched at all: both are listed as "not seen by Herdr".
+PLUGIN_CLASS = {"needs_user": "needs you", "startup_blocked": "needs you", "completed": "turn done",
+                "limited": "limited", "no_ack": "contract", "no_report": "contract", "gone": "exit"}
+NATIVE_CLASS = {"permission_prompt": "needs you", "elicitation_dialog": "needs you", "idle_prompt": "turn done"}
+
+
+def state_dir():
+    d = os.environ.get("HANDOFFS_STATE_DIR") or os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    if d:
+        return Path(d)
+    x = os.environ.get("XDG_STATE_HOME")
+    return (Path(x) if x else Path.home() / ".local" / "state") / "herdr" / "plugins" / "agent.handoffs"
+
+
+def ts(t):
+    try:
+        return dt.datetime.fromisoformat(t).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def load(paths):
+    out = []
+    for p in paths:
+        try:
+            lines = Path(p).read_text().splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            t = ts(r.get("t")) if isinstance(r, dict) else None
+            if t is not None:
+                out.append({**r, "_t": t})
+    return sorted(out, key=lambda r: r["_t"])
+
+
+def fold(recs, since=None):
+    """{"matrix": {kind: {change: counts}}, "unmatched": [...], "alerts": {n sources: count}, "records"}. Pure.
+    Matching runs over every record, so a notification after `since` that belongs to a change before it is credited
+    there (and not counted), never to a later change; only changes from `since` on are counted. A change keeps the
+    agent kind it had when it happened, and a notification only matches a change of its own agent kind. Counts: `herdr` = changes Herdr reported (observed, not toasts delivered),
+    `plugin`/`native` = changes that also got at least one such notification, `both`, `herdr only`, and `repeats` =
+    notifications beyond the first from the same source for one change."""
+    recs = sorted(recs, key=lambda r: r["_t"])
+    status, kind, changes = {}, {}, []
+    for r in recs:   # every change, before `since` too: a notification after it may belong to one before it
+        p = r.get("pane")
+        if r.get("src") != "herdr":
+            continue
+        agent = r.get("agent")
+        if agent and agent != kind.get(p):
+            status.pop(p, None)
+            kind[p] = agent
+        if r.get("event") == "pane_agent_detected" and status.get(p) == "exited":
+            status.pop(p)
+        ev, st = r.get("event"), r.get("status")
+        counted = since is None or r["_t"] >= since
+        if ev in ("pane_exited", "pane_closed"):
+            if status.get(p) != "exited":
+                changes.append({"pane": p, "t": r["_t"], "change": "exit", "kind": kind.get(p) or "?",
+                                "counted": counted})
+            status[p] = "exited"
+            continue
+        if ev != "pane_agent_status_changed" or not st or st == status.get(p):
+            continue
+        prev, status[p] = status.get(p), st
+        if st == "blocked":
+            changes.append({"pane": p, "t": r["_t"], "change": "needs you", "kind": kind.get(p) or "?",
+                            "counted": counted})
+        elif st in ("idle", "done") and prev == "working":
+            changes.append({"pane": p, "t": r["_t"], "change": "turn done", "kind": kind.get(p) or "?",
+                            "counted": counted})
+    for c in changes:
+        c["plugin"] = c["native"] = 0
+    unmatched, kind_at = [], {}
+    for r in recs:
+        if r.get("src") == "herdr" and r.get("agent"):
+            kind_at[r.get("pane")] = r["agent"]
+        src = r.get("src")
+        if src not in ("plugin", "native"):
+            continue
+        who = r.get("agent") or ("claude" if src == "native" else kind_at.get(r.get("pane")))
+        cls = PLUGIN_CLASS.get(r.get("phase")) if src == "plugin" else NATIVE_CLASS.get(r.get("type"))
+        near = sorted((abs(r["_t"] - c["t"]), i) for i, c in enumerate(changes)
+                      if cls is not None and c["pane"] == r.get("pane") and c["change"] == cls
+                      and (who and c["kind"] == who) and c["t"] - BEFORE <= r["_t"] <= c["t"] + AFTER)
+        if not near or (len(near) > 1 and near[0][0] == near[1][0]):   # none, or two equally near: ambiguous
+            if since is None or r["_t"] >= since:
+                unmatched.append({"src": src, "pane": r.get("pane"), "kind": who or "?",
+                                  "what": r.get("phase") or r.get("type"), "t": r.get("t")})
+        else:
+            changes[near[0][1]][src] += 1
+    changes = [c for c in changes if c["counted"]]
+    counted = [r for r in recs if since is None or r["_t"] >= since]
+    matrix = defaultdict(lambda: defaultdict(Counter))
+    alerts = Counter()
+    for c in changes:
+        m = matrix[c["kind"]][c["change"]]
+        m["herdr"] += 1
+        m["plugin"] += c["plugin"] > 0
+        m["native"] += c["native"] > 0
+        m["both"] += c["plugin"] > 0 and c["native"] > 0
+        m["herdr only"] += not (c["plugin"] or c["native"])
+        m["repeats"] += max(c["plugin"] - 1, 0) + max(c["native"] - 1, 0)
+        alerts[1 + (c["plugin"] > 0) + (c["native"] > 0)] += 1
+    return {"matrix": {k: {ch: {f: v[f] for f in ("herdr", "plugin", "native", "both", "herdr only", "repeats")}
+                           for ch, v in sorted(m.items())} for k, m in sorted(matrix.items())},
+            "unmatched": unmatched, "alerts": {str(k): v for k, v in sorted(alerts.items())},
+            "records": len(counted)}
+
+
+def render(rep):
+    out = [f"{rep['records']} audit records", "",
+           f"{'AGENT':8} {'CHANGE':10} {'HERDR':>5} {'+PLUGIN':>7} {'+NATIVE':>7} {'BOTH':>5} {'HERDR ONLY':>10} "
+           f"{'REPEATS':>7}"]
+    for k, m in rep["matrix"].items():
+        for ch, c in m.items():
+            out.append(f"{k[:8]:8} {ch:10} {c.get('herdr', 0):5} {c.get('plugin', 0):7} {c.get('native', 0):7} "
+                       f"{c.get('both', 0):5} {c.get('herdr only', 0):10} {c.get('repeats', 0):7}")
+    if not rep["matrix"]:
+        out.append("(no Herdr state changes recorded)")
+    out += ["", "sources per change (Herdr counts as one): " +
+            (", ".join(f"{n}: {v}" for n, v in rep["alerts"].items()) or "none")]
+    if rep["unmatched"]:
+        out += ["", "not seen by Herdr (a notification with no Herdr change on that pane):"]
+        out += [f"  {u['t']}  {u['src']:6} {u['kind']:7} {u['pane']}  {u['what']}" for u in rep["unmatched"]]
+    out += ["", "HERDR counts changes Herdr reported, not toasts it showed (that depends on focus and [ui.toast]).",
+            "Codex has no notification hook: its own notifications are not in this data."]
+    return "\n".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--since")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--file", action="append")
+    a = ap.parse_args()
+    since = ts(a.since) if a.since else None
+    if a.since and since is None:
+        print(f"--since {a.since!r}: an ISO 8601 time", file=sys.stderr)
+        return 2
+    d = state_dir()
+    files = a.file or [d / "notify-audit.jsonl.1", d / "notify-audit.jsonl"]
+    rep = fold(load(files), since)
+    print(json.dumps(rep, indent=1) if a.json else render(rep))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

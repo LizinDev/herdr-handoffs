@@ -1,0 +1,717 @@
+//! Shared helpers: Python-shaped JSON access and output, ISO 8601 times with a zone (the Python
+//! `datetime.isoformat`/`fromisoformat` behaviour the ledger relies on), SHA-256, shlex quoting, char slicing.
+use serde_json::ser::Formatter;
+use serde_json::{Map, Value};
+use std::io;
+
+pub type Obj = Map<String, Value>;
+
+pub static NULL: Value = Value::Null;
+
+// ---- Python-like access ----------------------------------------------------------------------------------------
+
+/// `d.get(k)` on any value: Null when `v` is not an object or the key is absent.
+pub fn g<'a>(v: &'a Value, k: &str) -> &'a Value {
+    match v {
+        Value::Object(m) => m.get(k).unwrap_or(&NULL),
+        _ => &NULL,
+    }
+}
+
+/// Python truthiness.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(true),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `v or ""` for display, and `str(v)` for non-strings (Python's f-string of the value).
+pub fn pystr(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64().filter(|_| n.is_f64()) {
+                pyfloat(f)
+            } else {
+                n.to_string()
+            }
+        }
+        other => dumps(other),
+    }
+}
+
+/// Python's `repr()` of a str: single quotes unless the text has a single quote and no double quote.
+pub fn pyrepr_str(t: &str) -> String {
+    let q = if t.contains('\'') && !t.contains('"') { '"' } else { '\'' };
+    let mut o = String::new();
+    o.push(q);
+    for c in t.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if c == q => {
+                o.push('\\');
+                o.push(c)
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => o.push_str(&format!("\\x{:02x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push(q);
+    o
+}
+
+/// `repr()` of a JSON value as Python would print the decoded object (None, True, 'text', {...}).
+pub fn pyrepr(v: &Value) -> String {
+    match v {
+        Value::String(t) => pyrepr_str(t),
+        Value::Array(a) => format!("[{}]", a.iter().map(pyrepr).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!(
+            "{{{}}}",
+            m.iter().map(|(k, v)| format!("{}: {}", pyrepr_str(k), pyrepr(v))).collect::<Vec<_>>().join(", ")
+        ),
+        other => pystr(other),
+    }
+}
+
+pub fn pyfloat(f: f64) -> String {
+    if f.is_finite() && f == f.trunc() && f.abs() < 1e16 {
+        format!("{:.1}", f)
+    } else {
+        format!("{}", f)
+    }
+}
+
+/// A number as f64 (ints and floats; bools are not numbers here).
+pub fn num(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        _ => None,
+    }
+}
+
+pub fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    let mut m = Obj::new();
+    for (k, v) in pairs {
+        m.insert(k.to_string(), v);
+    }
+    Value::Object(m)
+}
+
+pub fn ostr(o: Option<&str>) -> Value {
+    o.map(|x| Value::String(x.to_string())).unwrap_or(Value::Null)
+}
+
+/// Python `text[:n]` (code points).
+pub fn cut(t: &str, n: usize) -> String {
+    t.chars().take(n).collect()
+}
+
+pub fn clen(t: &str) -> usize {
+    t.chars().count()
+}
+
+/// f"{x:w}" for strings (left aligned, padded by code points).
+pub fn ljust(t: &str, w: usize) -> String {
+    let n = clen(t);
+    if n >= w {
+        t.to_string()
+    } else {
+        format!("{}{}", t, " ".repeat(w - n))
+    }
+}
+
+pub fn rjust(t: &str, w: usize) -> String {
+    let n = clen(t);
+    if n >= w {
+        t.to_string()
+    } else {
+        format!("{}{}", " ".repeat(w - n), t)
+    }
+}
+
+/// f"{n:,}" for an integer.
+pub fn thousands(n: i64) -> String {
+    let neg = n < 0;
+    let d = n.unsigned_abs().to_string();
+    let mut o = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            o.push(',');
+        }
+        o.push(c);
+    }
+    if neg {
+        format!("-{o}")
+    } else {
+        o
+    }
+}
+
+// ---- JSON output the way Python's json.dumps writes it ------------------------------------------------------------
+
+/// json.dumps separators (", ", ": "), optional indent (json.dumps(indent=n)), optional ensure_ascii.
+pub struct PyFmt {
+    indent: Option<usize>,
+    ascii: bool,
+    level: usize,
+    has_value: bool,
+}
+
+impl PyFmt {
+    fn nl(&self, w: &mut (impl io::Write + ?Sized)) -> io::Result<()> {
+        if let Some(n) = self.indent {
+            w.write_all(b"\n")?;
+            for _ in 0..(n * self.level) {
+                w.write_all(b" ")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Formatter for PyFmt {
+    fn begin_array<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        self.level += 1;
+        self.has_value = false;
+        w.write_all(b"[")
+    }
+    fn end_array<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        self.level -= 1;
+        if self.has_value {
+            self.nl(w)?;
+        }
+        w.write_all(b"]")
+    }
+    fn begin_array_value<W: ?Sized + io::Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
+        if !first {
+            w.write_all(if self.indent.is_some() { b"," } else { b", " })?;
+        }
+        self.nl(w)
+    }
+    fn end_array_value<W: ?Sized + io::Write>(&mut self, _w: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
+    }
+    fn begin_object<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        self.level += 1;
+        self.has_value = false;
+        w.write_all(b"{")
+    }
+    fn end_object<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        self.level -= 1;
+        if self.has_value {
+            self.nl(w)?;
+        }
+        w.write_all(b"}")
+    }
+    fn begin_object_key<W: ?Sized + io::Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
+        if !first {
+            w.write_all(if self.indent.is_some() { b"," } else { b", " })?;
+        }
+        self.nl(w)
+    }
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        w.write_all(b": ")
+    }
+    fn end_object_value<W: ?Sized + io::Write>(&mut self, _w: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
+    }
+    fn write_f64<W: ?Sized + io::Write>(&mut self, w: &mut W, v: f64) -> io::Result<()> {
+        w.write_all(pyfloat_json(v).as_bytes())
+    }
+    fn write_string_fragment<W: ?Sized + io::Write>(&mut self, w: &mut W, frag: &str) -> io::Result<()> {
+        if !self.ascii || frag.is_ascii() {
+            return w.write_all(frag.as_bytes());
+        }
+        let mut buf = [0u16; 2];
+        for c in frag.chars() {
+            if c.is_ascii() {
+                w.write_all(&[c as u8])?;
+            } else {
+                for u in c.encode_utf16(&mut buf) {
+                    write!(w, "\\u{:04x}", u)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// float repr as json.dumps writes it (repr(float)).
+fn pyfloat_json(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    let r = format!("{:?}", f); // shortest round-trip, e.g. 0.1, 1e16 -> "1e16"
+    if r.contains('e') {
+        // Python: 1e+16, 1e-07
+        let (m, e) = r.split_once('e').unwrap();
+        let ei: i32 = e.parse().unwrap_or(0);
+        return format!("{}e{}{:02}", m, if ei < 0 { "-" } else { "+" }, ei.abs());
+    }
+    let a = f.abs();
+    if a != 0.0 && (a >= 1e16 || a < 1e-4) {
+        // Python switches to exponent notation at 1e16 and below 1e-4
+        let e = format!("{:e}", f);
+        let (m, ex) = e.split_once('e').unwrap();
+        let ei: i32 = ex.parse().unwrap_or(0);
+        return format!("{}e{}{:02}", m, if ei < 0 { "-" } else { "+" }, ei.abs());
+    }
+    r
+}
+
+fn dump_with(v: &Value, indent: Option<usize>, ascii: bool) -> String {
+    let mut out = Vec::new();
+    let fmt = PyFmt { indent, ascii, level: 0, has_value: false };
+    let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
+    serde::Serialize::serialize(v, &mut ser).expect("serialize");
+    String::from_utf8(out).expect("utf8")
+}
+
+/// json.dumps(v) (ensure_ascii=True, Python separators).
+pub fn dumps(v: &Value) -> String {
+    dump_with(v, None, true)
+}
+
+/// json.dumps(v, ensure_ascii=False).
+pub fn dumps_utf8(v: &Value) -> String {
+    dump_with(v, None, false)
+}
+
+/// json.dumps(v, indent=n).
+pub fn dumps_indent(v: &Value, n: usize) -> String {
+    dump_with(v, Some(n), true)
+}
+
+/// json.loads that only accepts what Python's would (serde_json is stricter about NaN; fine for our inputs).
+pub fn loads(t: &str) -> Option<Value> {
+    serde_json::from_str(t.trim_matches(|c: char| c.is_ascii_whitespace())).ok()
+}
+
+// ---- time ------------------------------------------------------------------------------------------------------
+
+/// An aware time: UTC microseconds since the epoch and the offset it was written with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ts {
+    pub us: i64,
+    pub off: i32,
+}
+
+impl PartialOrd for Ts {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Ts {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.us.cmp(&o.us)
+    }
+}
+
+pub fn local_offset(epoch_s: i64) -> i32 {
+    unsafe {
+        let t: libc::time_t = epoch_s as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i32
+    }
+}
+
+impl Ts {
+    pub fn now() -> Ts {
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        Ts::local_us(d.as_micros() as i64)
+    }
+    /// `datetime.fromtimestamp(t).astimezone()`
+    pub fn local_us(us: i64) -> Ts {
+        Ts { us, off: local_offset(us.div_euclid(1_000_000)) }
+    }
+    pub fn local_secs(s: f64) -> Ts {
+        Ts::local_us((s * 1e6).round() as i64)
+    }
+    pub fn secs(&self) -> f64 {
+        self.us as f64 / 1e6
+    }
+    /// (self - other).total_seconds()
+    pub fn minus(&self, o: &Ts) -> f64 {
+        (self.us - o.us) as f64 / 1e6
+    }
+    pub fn add_secs(&self, s: f64) -> Ts {
+        Ts { us: self.us + (s * 1e6).round() as i64, off: self.off }
+    }
+    fn parts(&self) -> (i64, u32, u32, u32, u32, u32, u32) {
+        let lus = self.us + self.off as i64 * 1_000_000;
+        let secs = lus.div_euclid(1_000_000);
+        let micro = lus.rem_euclid(1_000_000) as u32;
+        let days = secs.div_euclid(86400);
+        let sod = secs.rem_euclid(86400) as u32;
+        let (y, m, d) = civil_from_days(days);
+        (y, m, d, sod / 3600, sod % 3600 / 60, sod % 60, micro)
+    }
+    fn zone(&self) -> String {
+        let o = self.off;
+        let sign = if o < 0 { '-' } else { '+' };
+        let a = o.abs();
+        if a % 60 != 0 {
+            format!("{}{:02}:{:02}:{:02}", sign, a / 3600, a % 3600 / 60, a % 60)
+        } else {
+            format!("{}{:02}:{:02}", sign, a / 3600, a % 3600 / 60)
+        }
+    }
+    /// isoformat(timespec="milliseconds")
+    pub fn iso_ms(&self) -> String {
+        let (y, mo, d, h, mi, s, us) = self.parts();
+        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}", y, mo, d, h, mi, s, us / 1000, self.zone())
+    }
+    /// isoformat() (microseconds only when not zero)
+    pub fn iso(&self) -> String {
+        let (y, mo, d, h, mi, s, us) = self.parts();
+        let frac = if us != 0 { format!(".{:06}", us) } else { String::new() };
+        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{}", y, mo, d, h, mi, s, frac, self.zone())
+    }
+    /// strftime for %H %M %S %d %m %Y in this time's own offset.
+    pub fn strftime(&self, f: &str) -> String {
+        let (y, mo, d, h, mi, s, _) = self.parts();
+        let mut o = String::new();
+        let mut it = f.chars();
+        while let Some(c) = it.next() {
+            if c != '%' {
+                o.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('H') => o.push_str(&format!("{:02}", h)),
+                Some('M') => o.push_str(&format!("{:02}", mi)),
+                Some('S') => o.push_str(&format!("{:02}", s)),
+                Some('d') => o.push_str(&format!("{:02}", d)),
+                Some('m') => o.push_str(&format!("{:02}", mo)),
+                Some('Y') => o.push_str(&format!("{:04}", y)),
+                Some(x) => {
+                    o.push('%');
+                    o.push(x)
+                }
+                None => o.push('%'),
+            }
+        }
+        o
+    }
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn digits(b: &[u8], i: usize, n: usize) -> Option<i64> {
+    if i + n > b.len() {
+        return None;
+    }
+    let mut v = 0i64;
+    for &c in &b[i..i + n] {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        v = v * 10 + (c - b'0') as i64;
+    }
+    Some(v)
+}
+
+/// `parse_ts`: datetime.fromisoformat(s.replace("Z", "+00:00")), made aware with the local zone when naive.
+pub fn parse_ts(t: &str) -> Option<Ts> {
+    let b = t.replace('Z', "+00:00").into_bytes();
+    // date: YYYY-MM-DD or YYYYMMDD
+    let y = digits(&b, 0, 4)?;
+    let (mo, d, mut i) = if b.get(4) == Some(&b'-') {
+        if b.get(7) != Some(&b'-') {
+            return None;
+        }
+        (digits(&b, 5, 2)?, digits(&b, 8, 2)?, 10)
+    } else {
+        (digits(&b, 4, 2)?, digits(&b, 6, 2)?, 8)
+    };
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (mut h, mut mi, mut sec, mut us) = (0i64, 0i64, 0i64, 0i64);
+    let mut off: Option<i64> = None;
+    if i < b.len() {
+        i += 1; // any one separator character
+        h = digits(&b, i, 2)?;
+        i += 2;
+        let ext = b.get(i) == Some(&b':');
+        let time_part = |i: &mut usize| -> Option<i64> {
+            if ext {
+                if b.get(*i) != Some(&b':') {
+                    return None;
+                }
+                *i += 1;
+            }
+            let v = digits(&b, *i, 2)?;
+            *i += 2;
+            Some(v)
+        };
+        if i < b.len() && b[i] != b'+' && b[i] != b'-' {
+            mi = time_part(&mut i)?;
+            if i < b.len() && b[i] != b'+' && b[i] != b'-' && b[i] != b'.' && b[i] != b',' {
+                sec = time_part(&mut i)?;
+            }
+            if i < b.len() && (b[i] == b'.' || b[i] == b',') {
+                i += 1;
+                let st = i;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i == st {
+                    return None;
+                }
+                let fr = std::str::from_utf8(&b[st..i]).ok()?;
+                let six: String = format!("{:0<6}", &fr[..fr.len().min(6)]);
+                us = six.parse().ok()?;
+            }
+        }
+        if i < b.len() {
+            let sign = match b[i] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            i += 1;
+            let oh = digits(&b, i, 2)?;
+            i += 2;
+            let mut om = 0;
+            let mut os = 0;
+            if i < b.len() {
+                if b[i] == b':' {
+                    i += 1;
+                }
+                om = digits(&b, i, 2)?;
+                i += 2;
+                if i < b.len() {
+                    if b[i] == b':' {
+                        i += 1;
+                    }
+                    os = digits(&b, i, 2)?;
+                    i += 2;
+                }
+            }
+            if i != b.len() {
+                return None;
+            }
+            off = Some(sign * (oh * 3600 + om * 60 + os));
+        }
+    }
+    if h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
+    let naive_s = days_from_civil(y, mo as u32, d as u32) * 86400 + h * 3600 + mi * 60 + sec;
+    let (utc_s, o) = match off {
+        Some(o) => (naive_s - o, o as i32),
+        None => {
+            let guess = naive_s - local_offset(naive_s) as i64;
+            let o = local_offset(guess);
+            (naive_s - o as i64, o)
+        }
+    };
+    Some(Ts { us: utc_s * 1_000_000 + us, off: o })
+}
+
+pub fn parse_v(v: &Value) -> Option<Ts> {
+    match v {
+        Value::String(t) => parse_ts(t),
+        _ => None,
+    }
+}
+
+pub fn now_iso() -> String {
+    Ts::now().iso_ms()
+}
+
+pub fn mtime(p: &std::path::Path) -> Option<f64> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(p).ok()?;
+    Some(m.mtime() as f64 + m.mtime_nsec() as f64 / 1e9)
+}
+
+// ---- sha256 ----------------------------------------------------------------------------------------------------
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+    0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+    0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+    0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+    0xc67178f2,
+];
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] =
+        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut a = h;
+        for i in 0..64 {
+            let s1 = a[4].rotate_right(6) ^ a[4].rotate_right(11) ^ a[4].rotate_right(25);
+            let ch = (a[4] & a[5]) ^ (!a[4] & a[6]);
+            let t1 = a[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a[0].rotate_right(2) ^ a[0].rotate_right(13) ^ a[0].rotate_right(22);
+            let maj = (a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]);
+            let t2 = s0.wrapping_add(maj);
+            a = [t1.wrapping_add(t2), a[0], a[1], a[2], a[3].wrapping_add(t1), a[4], a[5], a[6]];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(a[i]);
+        }
+    }
+    h.iter().map(|x| format!("{:08x}", x)).collect()
+}
+
+/// ledger.sha256(text): None for None.
+pub fn sha256_v(text: Option<&str>) -> Value {
+    text.map(|t| Value::String(sha256_hex(t.as_bytes()))).unwrap_or(Value::Null)
+}
+
+pub fn home() -> std::path::PathBuf {
+    std::env::var_os("HOME").map(Into::into).unwrap_or_else(|| "/".into())
+}
+
+/// os.path.expanduser for "~" and "~/..."
+pub fn expanduser(p: &str) -> std::path::PathBuf {
+    if p == "~" {
+        home()
+    } else if let Some(r) = p.strip_prefix("~/") {
+        home().join(r)
+    } else {
+        p.into()
+    }
+}
+
+/// os.path.abspath: absolute and normalised (no symlink resolution).
+pub fn abspath(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let base =
+        if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_else(|_| "/".into()).join(p) };
+    let mut out = std::path::PathBuf::from("/");
+    for c in base.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(x) => out.push(x),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Python round() (half to even) to an integer.
+pub fn pyround(x: f64) -> i64 {
+    x.round_ties_even() as i64
+}
+
+/// `{**base, **extra}` for a JSON object.
+pub fn with(base: &Value, extra: Vec<(&str, Value)>) -> Value {
+    let mut m = base.as_object().cloned().unwrap_or_default();
+    for (k, v) in extra {
+        m.insert(k.into(), v);
+    }
+    Value::Object(m)
+}
+
+/// HERDR_PLUGIN_CONTEXT_JSON as an object ({} when absent or not an object).
+pub fn plugin_context() -> Value {
+    match loads(&std::env::var("HERDR_PLUGIN_CONTEXT_JSON").unwrap_or_default()) {
+        Some(v @ Value::Object(_)) => v,
+        _ => Value::Object(Obj::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha() {
+        assert_eq!(sha256_hex(b"p"), "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940");
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    #[test]
+    fn iso_roundtrip() {
+        let t = parse_ts("2026-11-07T19:30:00.123Z").unwrap();
+        assert_eq!(t.iso_ms(), "2026-11-07T19:30:00.123+00:00");
+        assert_eq!(t.iso(), "2026-11-07T19:30:00.123000+00:00");
+        let t = parse_ts("2026-11-07T16:30:00.5-03:00").unwrap();
+        assert_eq!(t.iso_ms(), "2026-11-07T16:30:00.500-03:00");
+        assert_eq!(t.us, parse_ts("2026-11-07T19:30:00.5Z").unwrap().us);
+        assert!(parse_ts("x").is_none());
+        assert_eq!(parse_ts("20261107T193000Z").unwrap().iso(), "2026-11-07T19:30:00+00:00");
+        assert_eq!(parse_ts("2026-11-07T19:30:00+0300").unwrap().off, 3 * 3600);
+    }
+
+    #[test]
+    fn python_json() {
+        let v: Value = serde_json::from_str(r#"{"a": [1, 2.5, "é"], "b": {}, "c": []}"#).unwrap();
+        assert_eq!(dumps(&v), r#"{"a": [1, 2.5, "\u00e9"], "b": {}, "c": []}"#);
+        assert_eq!(dumps_utf8(&v), r#"{"a": [1, 2.5, "é"], "b": {}, "c": []}"#);
+        assert_eq!(dumps_indent(&v, 1), "{\n \"a\": [\n  1,\n  2.5,\n  \"\\u00e9\"\n ],\n \"b\": {},\n \"c\": []\n}");
+    }
+
+    #[test]
+    fn misc() {
+        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(pyround(2.5), 2);
+        assert_eq!(pyrepr_str("Bad Name!"), "'Bad Name!'");
+    }
+}

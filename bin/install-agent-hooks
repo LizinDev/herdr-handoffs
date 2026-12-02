@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Register (or remove) `handoffs agent-hook` in Claude Code's and Codex's hook configs.
+
+    bin/install-agent-hooks [--status | --uninstall] [--statusline] [--dry-run] [--claude PATH] [--codex PATH]
+
+Adds one command hook per event (SubagentStart, SubagentStop, PreToolUse, Stop; Notification for Claude only) to
+~/.claude/settings.json and ~/.codex/hooks.json, beside Herdr's own integration hooks, pointing at this tree's
+bin/handoffs-run. The hook does nothing until the plugin config turns on "agent_tree", "agent_action" or
+"notify_audit". Codex asks you to review new hooks before it runs them ([hooks.state] trust).
+--statusline also sets Claude's `statusLine` to `handoffs statusline` (PLG-6), only when Claude has none or ours.
+
+Ownership (review 18/11, M02): an entry is ours only when its command is exactly `<a handoffs-run> agent-hook` (or
+`statusline`) and that handoffs-run belongs to a tree of this plugin (its herdr-plugin.toml has id agent.handoffs),
+so another program's command that merely looks similar is never touched. What the install had to create (the file,
+the `hooks` table, an event array) is remembered in `<plugin state dir>/agent-hooks-install.json`, so `--uninstall`
+removes exactly that and leaves an array or table that existed before, even an empty one. Idempotent; every changed
+file is backed up first under a unique name (<file>.handoffs-<UTC time>-<pid>-<n>.bak).
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import shlex
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+EVENTS = ("SubagentStart", "SubagentStop", "PreToolUse", "Stop")
+CLAUDE_ONLY = ("Notification",)   # PLG-7 audit (config notify_audit); Codex has no Notification hook
+RUN = Path(__file__).resolve().parent / "handoffs-run"
+COMMAND = f"{shlex.quote(str(RUN))} agent-hook"
+LINE = f"{shlex.quote(str(RUN))} statusline"
+PLUGIN_ID = "agent.handoffs"
+
+
+def state_dir():
+    d = os.environ.get("HANDOFFS_STATE_DIR") or os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    if d:
+        return Path(d)
+    x = os.environ.get("XDG_STATE_HOME")
+    return (Path(x) if x else Path.home() / ".local" / "state") / "herdr" / "plugins" / PLUGIN_ID
+
+
+KNOWN = set()   # exact commands an earlier install wrote (the record's "commands"): a moved tree is still ours
+
+
+def _ours(command, verb):
+    """`command` is exactly `<handoffs-run of a agent.handoffs tree> <verb>`, or a command an earlier install of this
+    plugin wrote (recorded, so it is recognised after the tree moved and its manifest is gone)."""
+    if not isinstance(command, str):
+        return False
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    if len(argv) != 2 or argv[1] != verb:
+        return False
+    launcher = Path(argv[0])
+    if not launcher.is_absolute() or launcher.parts[-2:] != ("bin", "handoffs-run"):
+        return False
+    if command != f"{shlex.quote(str(launcher))} {verb}":
+        return False
+    if launcher == RUN or command in KNOWN:
+        return True
+    try:
+        with (launcher.parent.parent / "herdr-plugin.toml").open("rb") as f:
+            return tomllib.load(f).get("id") == PLUGIN_ID
+    except (OSError, ValueError):
+        return False
+
+
+def ours(h):
+    return isinstance(h, dict) and _ours(h.get("command"), "agent-hook")
+
+
+def our_line(v):
+    return isinstance(v, dict) and _ours(v.get("command"), "statusline")
+
+
+# ---- the record of what an install created -------------------------------------------------------------------------
+
+def _record_path():
+    return state_dir() / "agent-hooks-install.json"
+
+
+def load_record():
+    try:
+        r = json.loads(_record_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return r if isinstance(r, dict) else {}
+
+
+def save_record(rec):
+    f = _record_path()
+    if not rec:
+        f.unlink(missing_ok=True)
+        return
+    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(rec, indent=1) + "\n")
+    os.replace(tmp, f)
+
+
+# ---- edits -----------------------------------------------------------------------------------------------------------
+
+def _without_ours(groups):
+    """The groups with our hooks taken out; a group left with no hook was ours and goes."""
+    kept = []
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("hooks"), list):
+            kept.append(g)
+            continue
+        inner = [h for h in g["hooks"] if not ours(h)]
+        if len(inner) == len(g["hooks"]):
+            kept.append(g)
+        elif inner:
+            kept.append({**g, "hooks": inner})
+    return kept
+
+
+def install(cfg, events, created, first=True):
+    """Add ours (after removing any stale entry of ours). `created` (from the record) gains the containers this
+    call had to create: "hooks" and each event array; an array holding only ours counts as created only on the first
+    install this record knows of (an install by an older version), never later (N06). Returns (cfg, changed)."""
+    if not isinstance(cfg.get("hooks"), dict):
+        cfg["hooks"] = {}
+        created.setdefault("hooks", True)
+    hooks = cfg["hooks"]
+    changed = []
+    for ev in EVENTS + CLAUDE_ONLY:
+        before = hooks.get(ev)
+        groups = before if isinstance(before, list) else []
+        kept = _without_ours(groups)
+        if ev in events:
+            if before is None or (first and isinstance(before, list) and before and not kept):
+                # absent, or holding only ours (an install by an older version): this install owns the array
+                created.setdefault("events", [])
+                if ev not in created["events"]:
+                    created["events"].append(ev)
+            kept.append({"hooks": [{"type": "command", "command": COMMAND, "timeout": 5}]})
+        if kept != groups or (ev in events and before is None):
+            changed.append(ev)
+            hooks[ev] = kept
+    return cfg, changed
+
+
+def uninstall(cfg, created):
+    """Remove ours; drop an event array or the `hooks` table only when the install created it and it is now empty.
+    Without a record (an install by an older version), an array emptied by the removal is dropped."""
+    hooks = cfg.get("hooks")
+    if not isinstance(hooks, dict):
+        return cfg, []
+    changed = []
+    made = set(created.get("events") or []) if created is not None else None
+    for ev in EVENTS + CLAUDE_ONLY:
+        groups = hooks.get(ev)
+        if not isinstance(groups, list):
+            continue
+        kept = _without_ours(groups)
+        if kept == groups:
+            continue
+        changed.append(ev)
+        if not kept and (made is None or ev in made):
+            del hooks[ev]
+        else:
+            hooks[ev] = kept
+    if changed and not hooks and (created or {}).get("hooks"):
+        del cfg["hooks"]
+    return cfg, changed
+
+
+def edit_line(cfg, install_it):
+    """Claude's statusLine: set ours when there is none (or ours), remove ours; never replace someone else's."""
+    cur = cfg.get("statusLine")
+    if install_it:
+        if cur is not None and not our_line(cur):
+            return cfg, "kept (another statusLine is set)"
+        new = {"type": "command", "command": LINE, "padding": 0}
+        if cur == new:
+            return cfg, None
+        cfg["statusLine"] = new
+        return cfg, "statusLine"
+    if our_line(cur):
+        del cfg["statusLine"]
+        return cfg, "statusLine"
+    return cfg, None
+
+
+def status(cfg):
+    hooks = cfg.get("hooks") if isinstance(cfg.get("hooks"), dict) else {}
+    return {ev: sum(1 for g in hooks.get(ev) or [] if isinstance(g, dict) for h in g.get("hooks") or [] if ours(h))
+            for ev in EVENTS + CLAUDE_ONLY}
+
+
+def backup(path):
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    for n in range(100):
+        b = path.with_name(f"{path.name}.handoffs-{stamp}-{os.getpid()}-{n}.bak")
+        try:
+            fd = os.open(b, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        shutil.copy2(path, b)
+        return b
+    raise OSError(f"no free backup name for {path}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--statusline", action="store_true")
+    ap.add_argument("--claude", default=str(Path.home() / ".claude" / "settings.json"))
+    ap.add_argument("--codex", default=str(Path.home() / ".codex" / "hooks.json"))
+    a = ap.parse_args()
+    record = load_record()
+    for name, given in (("claude", Path(a.claude)), ("codex", Path(a.codex))):
+        # a symlinked config (dotfiles) is edited at its target, so the link stays and one record covers both (N07)
+        path = given.resolve() if given.is_symlink() else given
+        if not path.parent.is_dir():
+            print(f"{name}: {path.parent} not found, skipped")
+            continue
+        existed = path.exists()
+        try:
+            cfg = json.loads((path.read_text() if existed else "") or "{}")
+        except (OSError, ValueError) as e:
+            print(f"{name}: {path} unreadable ({e}), skipped", file=sys.stderr)
+            continue
+        if not isinstance(cfg, dict):
+            print(f"{name}: {path} is not a JSON object, skipped", file=sys.stderr)
+            continue
+        key = str(path.resolve())
+        KNOWN.clear()
+        KNOWN.update(c for c in record.get(key, {}).get("commands", []) if isinstance(c, str))
+        if a.status:
+            line = cfg.get("statusLine")
+            print(f"{name}: {path} {status(cfg)}" + (
+                f" statusLine={'ours' if our_line(line) else 'other' if line else 'none'}" if name == "claude" else ""))
+            continue
+        first = key not in record
+        created = json.loads(json.dumps(record.get(key) or {}))
+        if a.uninstall:
+            new, changed = uninstall(json.loads(json.dumps(cfg)), created if key in record else None)
+        else:
+            if not existed:
+                created.setdefault("file", True)
+            new, changed = install(json.loads(json.dumps(cfg)), EVENTS + CLAUDE_ONLY if name == "claude" else EVENTS,
+                                   created, first)
+        if name == "claude" and (a.statusline or a.uninstall or our_line(cfg.get("statusLine"))):
+            new, why = edit_line(new, not a.uninstall)
+            if why == "statusLine":
+                changed.append(why)
+            elif why:
+                print(f"{name}: statusLine {why}")
+        if not a.uninstall:
+            created["commands"] = [COMMAND]
+            if name == "claude" and our_line(new.get("statusLine")):
+                created["commands"].append(LINE)
+        if not changed:
+            print(f"{name}: {path} already {'clean' if a.uninstall else 'installed'}")
+            if not a.dry_run:
+                if a.uninstall:
+                    record.pop(key, None)
+                else:   # an install by an older version: from now on its commands and containers are on record
+                    record[key] = created
+            continue
+        print(f"{name}: {path} {'remove' if a.uninstall else 'install'} {', '.join(changed)}")
+        if a.dry_run:
+            continue
+        if existed:
+            backup(path)
+        if a.uninstall and created.get("file") and new == {}:
+            path.unlink()   # the install created this file and nothing else is in it
+        else:
+            tmp = path.with_name(f".{path.name}.handoffs.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
+            if existed:
+                shutil.copymode(path, tmp)
+            tmp.replace(path)
+        if a.uninstall:
+            record.pop(key, None)
+        else:
+            record[key] = created
+    if not a.status and not a.dry_run:
+        save_record(record)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

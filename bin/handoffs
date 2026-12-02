@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Launcher: puts the plugin root on sys.path (python3 -I does not add the script's directory) and runs the CLI."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# The two commands run in another program's hot path (Claude's tool hooks and status line) take a short way in,
+# without the CLI's imports of the whole package (review 18/11, L02).
+if sys.argv[1:] == ["agent-hook"]:
+    from handoffs import live  # noqa: E402
+    sys.exit(live.main())
+if sys.argv[1:] == ["statusline"]:
+    import os  # noqa: E402
+
+    from handoffs import board  # noqa: E402
+    print(board.statusline(sys.stdin.read(), pane=os.environ.get("HERDR_PANE_ID")))
+    sys.exit(0)
+
+from handoffs.cli import main  # noqa: E402
+
+sys.exit(main())
