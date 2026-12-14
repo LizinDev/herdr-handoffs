@@ -135,9 +135,6 @@ class Rules(unittest.TestCase):
         self.assertNotIn("c", st.get("stopped") or {})   # forgotten after 4 x tree_ttl_s
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class SecondRound(Case):
     """Round two (re-review PLG-REVIEW-20261118.a2): fixes its own tests (test_plg_rereview.py) do not reach."""
@@ -221,3 +218,7 @@ class SecondRound(Case):
         self.fake.tabs[entry["tab"]] = ""
         self.assertIsNone(titles.sync(self.herdr, entry, {"tab_titles": True}))
         self.assertEqual(self.fake.tabs[entry["tab"]], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

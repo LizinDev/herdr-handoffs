@@ -79,11 +79,12 @@ python3 REPO/bin/install-agent-hooks --statusline              # after the user 
 
 On NixOS without a global `python3`, run it as `nix shell nixpkgs#python3 -c python3 REPO/bin/install-agent-hooks ...`.
 
-**If `~/.claude/settings.json` or `~/.codex/hooks.json` is a symlink into `/nix/store`** (home-manager manages it),
+**If `~/.claude/settings.json`, `~/.codex/hooks.json` or `~/.gemini/config/hooks.json` (Antigravity CLI) is a symlink into `/nix/store`** (home-manager manages it),
 don't run the installer, because it can't write there. Instead, add the same entries to the user's home-manager
 config (`programs.claude-code.settings.hooks` or wherever they keep it). Each entry is a command hook whose command
 is `REPO/bin/handoffs-run agent-hook`, for the events listed above, and for the status line
-`REPO/bin/handoffs-run statusline`. Show them the diff and let them run `home-manager switch` themselves.
+`REPO/bin/handoffs-run statusline`. Antigravity's file has its own shape: a top-level `handoffs` key with a grouped
+`PreToolUse` (matcher + hooks) and a flat `Stop` (`--dry-run` prints it). Show them the diff and let them run `home-manager switch` themselves.
 
 `--statusline` sets Claude's status line only when none is set (or it is ours). Leave it out if the user already
 has one they like.

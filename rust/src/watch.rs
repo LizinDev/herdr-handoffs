@@ -83,12 +83,16 @@ impl Events<'_> {
         loop {
             match sub.next() {
                 Ok(Next::Event(ev)) => {
+                    self.failures = 0;
                     let p = g(g(&ev, "data"), "pane_id");
                     if p.is_null() || p.as_str() == Some(&self.pane) {
                         return true;
                     }
                 }
-                Ok(Next::Timeout) => return false,
+                Ok(Next::Timeout) => {
+                    self.failures = 0;
+                    return false;
+                }
                 Ok(Next::Closed) | Err(_) => {
                     self.sub = None; // stream ended (server restart): resubscribe, and re-read Herdr now
                     self.failures += 1;

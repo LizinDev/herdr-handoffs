@@ -15,7 +15,7 @@ from handoffs import live, titles
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, "-I", "-B", str(ROOT / "bin/handoffs")]
-NATIVE = [str(ROOT / "rust/target/release/handoffs")]
+NATIVE = [os.environ.get("HANDOFFS_BIN") or str(ROOT / "rust/target/release/handoffs")]
 PANE = "w1:p1"
 ON = {"agent_tree": True, "agent_action": True}
 

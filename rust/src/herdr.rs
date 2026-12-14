@@ -471,12 +471,11 @@ impl Herdr {
         let herr = |e: std::io::Error| Error::Herdr { msg: format!("events.subscribe: {e}"), code: None };
         s.write_all(format!("{}\n", dumps(&req)).as_bytes()).map_err(herr)?;
         let mut sub = Subscription { stream: s, buf: Vec::new() };
-        let ack = match sub.next_line()? {
-            Some(l) => loads(&l).unwrap_or(json!({})),
-            None => json!({}),
-        };
-        if let Some(e) = ack.get("error") {
-            return Err(Error::Herdr { msg: format!("events.subscribe: {}", crate::util::pyrepr(e)), code: None });
+        // Same rule as Python: the ack must be a JSON object with a result and no error (EOF is invalid too).
+        let ack = sub.next_line()?.and_then(|l| loads(&l));
+        let valid = matches!(&ack, Some(Value::Object(m)) if !m.contains_key("error") && m.contains_key("result"));
+        if !valid {
+            return Err(Error::Herdr { msg: "events.subscribe: invalid acknowledgement".into(), code: None });
         }
         let _ = sub.stream.set_read_timeout(Some(Duration::from_secs_f64(timeout.max(0.001))));
         Ok(sub)

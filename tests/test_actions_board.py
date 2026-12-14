@@ -267,6 +267,16 @@ class JumpReply(Case):
         self.assertEqual(actions.jump(self.herdr, self.ledger)["attempt"], "B.a1")
         self.assertEqual(self.fake.of("agent", "focus")[-1], ["agent", "focus", "w1:p7"])
 
+    def test_jump_breaks_priority_ties_by_oldest_phase(self):
+        # Regression: the tiebreak read a missing key ("phase_t"), so ties kept ledger order.
+        self.register(attempt="NEW.a1", pane="w1:p5", name="new")
+        self.register(attempt="OLD.a1", pane="w1:p6", name="old")
+        self.fake.add_agent("w1:p5", "new", status="idle")
+        self.fake.add_agent("w1:p6", "old", status="idle")
+        self.ledger.append("phase", "NEW.a1", phase="no_ack", source={"kind": "t"}, ts=iso(10))
+        self.ledger.append("phase", "OLD.a1", phase="no_ack", source={"kind": "t"}, ts=iso(50))
+        self.assertEqual([e["attempt"] for _, e in actions.ranked(self.herdr, self.ledger)], ["OLD.a1", "NEW.a1"])
+
     def test_reply_and_usage_use_bound_session(self):
         from tests.fakes import claude_transcript
         self.register(attempt=A, kind="claude", name="cl", created_tab=False)

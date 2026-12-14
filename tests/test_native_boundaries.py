@@ -165,6 +165,31 @@ class Observing(unittest.TestCase):
     def calls(self):
         return json.loads(self.state.read_text())["calls"]
 
+    def test_jump_breaks_ties_by_oldest_phase(self):
+        """Same order as the Python ranked(): priority, then phase_ts oldest first (regression: Rust kept ledger order)."""
+        import datetime as dt
+        from unittest import mock
+        from handoffs.ledger import Ledger
+        st = json.loads(self.state.read_text())
+        st["agents"]["w1:p7"]["agent_status"] = "idle"
+        self.state.write_text(json.dumps(st))
+
+        def at(minutes):
+            return (dt.datetime.now().astimezone() - dt.timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+
+        with mock.patch.dict(os.environ, self.env):   # the ledger goes where the binary will look for it
+            led = Ledger()
+            for attempt, pane, minutes in (("NEW-20261107.a1", "w1:p5", 10), ("OLD-20261107.a1", "w1:p7", 50)):
+                led.append("created", attempt, ts=at(minutes), kind="codex", name=pane, pane_id=pane,
+                           tab_id=pane.replace(":p", ":t"), workspace_id="w1", cwd="/w", brief_path="/b.md",
+                           report_path=None, ack=f"ACK {attempt}", created_tab=True, adopted=False,
+                           prompt_sha256="0" * 64, created_at=at(minutes), source={"kind": "test"})
+                led.append("phase", attempt, ts=at(minutes), phase="no_ack", source={"kind": "test"})
+        p = self.h("jump")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        focus = [c for c in self.calls() if c[:2] == ["agent", "focus"]]
+        self.assertEqual(focus[-1][2], "w1:p7", focus)
+
     def test_untracked_hook_makes_no_call(self):
         self.h("hook", event={"event": "pane_agent_status_changed", "data": {"pane_id": "w1:p5"}})
         self.assertEqual(self.calls(), [])

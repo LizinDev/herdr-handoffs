@@ -203,7 +203,7 @@ def ranked(herdr, ledger=None):
             continue   # seen already (Herdr: done = idle and not yet seen)
         if phase in PRIORITY:
             out.append((PRIORITY[phase], e))
-    out.sort(key=lambda x: (x[0], x[1].get("phase_t") or ""))
+    out.sort(key=lambda x: (x[0], x[1].get("phase_ts") or ""))
     return out
 
 
