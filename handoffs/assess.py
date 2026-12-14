@@ -88,7 +88,7 @@ def gather(entry, live, herdr, now=None):
     if f is not None:
         try:
             facts["transcript_mtime"] = dt.datetime.fromtimestamp(os.stat(f).st_mtime).astimezone()
-            facts["transcript"] = transcripts.claude(f) if a.get("agent") == "claude" else transcripts.codex(f)
+            facts["transcript"] = transcripts.parse_for_kind(a.get("agent"), f)
         except OSError:
             pass
     facts["report"] = report_state(entry.get("report"), prompted)

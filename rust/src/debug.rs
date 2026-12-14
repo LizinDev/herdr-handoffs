@@ -104,11 +104,7 @@ pub fn main(what: &str, rest: &[String]) -> Result<i32> {
         "brief-text" => brief::parse(&std::fs::read_to_string(arg(0)).unwrap_or_default()),
         "transcript" => {
             let p = std::path::PathBuf::from(arg(1));
-            if arg(0) == "claude" {
-                transcripts::claude(&p)
-            } else {
-                transcripts::codex(&p)
-            }
+            transcripts::parse_for_kind(Some(arg(0).as_str()), &p)
         }
         "limit-hit" => {
             let d = stdin_json();

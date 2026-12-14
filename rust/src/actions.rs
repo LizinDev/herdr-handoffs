@@ -91,8 +91,8 @@ pub fn plan_start(a: &StartArgs, ledger: Option<&Ledger>, live: &HashSet<String>
     if let Some(r) = a.report.filter(|x| !x.is_empty()) {
         info["report"] = json!(r);
     }
-    if a.kind != "codex" && a.kind != "claude" {
-        return action(format!("kind {}: codex or claude", pyrepr_str(a.kind)));
+    if a.kind != "codex" && a.kind != "claude" && a.kind != "agy" {
+        return action(format!("kind {}: codex, claude or agy", pyrepr_str(a.kind)));
     }
     let name = a.name.filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| default_name(a.kind, &attempt));
     check_plan(&name, &attempt, ledger, live)?;

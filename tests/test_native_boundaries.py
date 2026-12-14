@@ -146,7 +146,8 @@ class Observing(unittest.TestCase):
         self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.tmp / "home"),
                     "XDG_STATE_HOME": str(self.tmp / "s"), "XDG_CONFIG_HOME": str(self.tmp / "c"),
                     "HERDR_BIN_PATH": str(FAKE), "FAKE_HERDR_STATE": str(self.state), "HERDR_WORKSPACE_ID": "w1",
-                    "CLAUDE_PROJECTS": str(self.tmp / "cl"), "CODEX_SESSIONS": str(self.tmp / "cx")}
+                    "CLAUDE_PROJECTS": str(self.tmp / "cl"), "CODEX_SESSIONS": str(self.tmp / "cx"),
+                    "AGY_BRAIN": str(self.tmp / "ag")}
         cfgd = self.tmp / "c" / "herdr" / "plugins" / "config" / "agent.handoffs"
         cfgd.mkdir(parents=True)
         (cfgd / "config.json").write_text(json.dumps({"observer_spawn": False,

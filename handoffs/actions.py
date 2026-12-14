@@ -56,8 +56,8 @@ def plan_start(brief_path, kind, name=None, cwd=None, attempt=None, report=None,
         raise ActionError(f"no attempt ID in {brief_path}: add 'Attempt ID: <ID>.a1' or pass --attempt")
     info["ack"] = f"ACK {info['attempt']}"
     info["report"] = report or info["report"]
-    if kind not in ("codex", "claude"):
-        raise ActionError(f"kind {kind!r}: codex or claude")
+    if kind not in ("codex", "claude", "agy"):
+        raise ActionError(f"kind {kind!r}: codex, claude or agy")
     name = name or default_name(kind, info["attempt"])
     check_plan(name, info["attempt"], ledger, live_names)
     workspace = workspace or os.environ.get("HERDR_WORKSPACE_ID")

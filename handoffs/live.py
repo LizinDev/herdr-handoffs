@@ -50,13 +50,14 @@ DEFAULTS = {"tree_ttl_s": 900, "tree_done_s": 30, "action_ttl_s": 120}
 
 READ = {"Read", "Grep", "Glob", "LS", "NotebookRead", "view_image", "read_file", "list_dir", "grep_files",
         "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "LSP"}
-EDIT = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file"}
+EDIT = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file", "edit_file"}
 SHELL = {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "write_stdin", "BashOutput", "Monitor",
-         "PowerShell"}
-WEB = {"WebFetch", "WebSearch", "web_search", "web_fetch"}
+         "PowerShell", "run_command", "manage_task"}
+WEB = {"WebFetch", "WebSearch", "web_search", "web_fetch", "search_web"}
 AGENT = {"Agent", "Task", "spawn_agent", "wait", "wait_agent", "close_agent", "resume_agent",
          "SendMessage", "collaborationspawn_agent", "collaborationwait_agent", "collaborationclose_agent",
-         "collaborationresume_agent"}   # Codex 0.169 hooks name its collaboration tools with that prefix (18/11)
+         "collaborationresume_agent", "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+         "swarm", "run_workflow"}   # Codex 0.169 hooks + Antigravity CLI collaboration tools
 PLAN = {"TodoWrite", "update_plan", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "EnterPlanMode",
         "ExitPlanMode"}
 _W = r"(?:^|[\s;&|(/])"
@@ -83,10 +84,10 @@ def _s(v, cap=128):
 
 
 def _command(tool_input):
-    """The shell command of a tool call as one string: Claude `command`, Codex `cmd` or `command` (string or argv)."""
+    """The shell command of a tool call as one string: Claude `command`, Codex `cmd`/`command`, agy `CommandLine`."""
     if not isinstance(tool_input, dict):
         return ""
-    for k in ("command", "cmd"):
+    for k in ("command", "cmd", "CommandLine"):
         v = tool_input.get(k)
         if isinstance(v, str):
             return v
@@ -121,9 +122,43 @@ def classify(tool_name, tool_input=None):
 
 
 def agent_kind(payload):
-    """"claude" or "codex" from the transcript path of a hook payload, else ""."""
+    """"claude", "codex" or "agy" from the transcript path of a hook payload, else ""."""
     t = payload.get("transcript_path") if isinstance(payload.get("transcript_path"), str) else ""
-    return "codex" if "/.codex/" in t else "claude" if "/.claude/" in t else ""
+    if not t and isinstance(payload.get("transcriptPath"), str):
+        t = payload["transcriptPath"]
+    return "codex" if "/.codex/" in t else "claude" if "/.claude/" in t else "agy" if "/.gemini/" in t else ""
+
+
+def _normalize(ev):
+    """Map an Antigravity CLI camelCase hook payload onto the Claude/Codex snake_case field names. Pure."""
+    if not isinstance(ev, dict) or "hook_event_name" in ev or not isinstance(ev.get("hookEventName"), str):
+        return ev
+    name = ev["hookEventName"]
+    conv = ev.get("conversationId") if isinstance(ev.get("conversationId"), str) else ""
+    root = ev.get("rootConversationId") if isinstance(ev.get("rootConversationId"), str) else ""
+    is_sub = bool(conv and root and conv != root)
+    out = {"hook_event_name": "SubagentStop" if is_sub and name == "Stop" else name,
+           "session_id": root if is_sub else conv}
+    if is_sub:
+        out["agent_id"] = conv
+    if isinstance(ev.get("transcriptPath"), str):
+        out["transcript_path"] = ev["transcriptPath"]
+    tc = ev.get("toolCall")
+    if isinstance(tc, dict):
+        if "name" in tc:
+            out["tool_name"] = tc["name"]
+        if "args" in tc:
+            out["tool_input"] = tc["args"]
+    return out
+
+
+def _agy_reply(payload):
+    """Required JSON stdout for Antigravity CLI hooks; None for Claude/Codex (which expect empty stdout)."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("hookEventName"), str):
+        return None
+    if payload["hookEventName"] in ("PreToolUse", "Stop"):
+        return '{"decision":"allow"}'
+    return "{}"
 
 
 def new_state(pane, session):
@@ -150,6 +185,7 @@ def apply(state, ev, now, cfg=None):
     late event from one of their children is ignored, and stopped child ids outlive their display (`stopped`), so a
     Start that arrives after its Stop never revives a child."""
     cfg = cfg or {}
+    ev = _normalize(ev) if isinstance(ev, dict) else {}
     st = json.loads(json.dumps(state)) if state else new_state("", "")
     name = ev.get("hook_event_name") if isinstance(ev.get("hook_event_name"), str) else ""
     session = _s(ev.get("session_id"))
@@ -597,11 +633,12 @@ def update(pane, fn, herdr, cfg, now, force=False, deadline=None, session=None, 
 
 
 def handle(payload, env=None, herdr=None, cfg=None, now=None, deadline=None):
-    """`handoffs agent-hook`: one hook payload from Claude or Codex. Never fails the agent: returns a result dict."""
+    """`handoffs agent-hook`: one hook payload from Claude, Codex or agy. Never fails the agent: returns a dict."""
     env = os.environ if env is None else env
     pane, sock = env.get("HERDR_PANE_ID"), env.get("HERDR_SOCKET_PATH")
     if env.get("HERDR_ENV") != "1" or not pane or not sock:
         return {"skipped": "not in a Herdr pane"}
+    payload = _normalize(payload)
     if not isinstance(payload, dict) or payload.get("hook_event_name") not in EVENTS + ("Notification",):
         return {"skipped": "event"}
     cfg = cfg if cfg is not None else paths.config()
@@ -671,8 +708,15 @@ def main(stdin=None, env=None):
                 return 0
     except Exception:   # noqa: BLE001 - a hook never fails its agent
         return 0
-    if env.get("HERDR_ENV") != "1" or not env.get("HERDR_PANE_ID") or not env.get("HERDR_SOCKET_PATH"):
-        return 0
-    with contextlib.suppress(Exception):
-        handle(json.loads(text or "{}"), env, deadline=deadline)
+    payload = None
+    try:
+        payload = json.loads(text or "{}")
+    except Exception:   # noqa: BLE001
+        payload = None
+    reply = _agy_reply(payload)
+    if env.get("HERDR_ENV") == "1" and env.get("HERDR_PANE_ID") and env.get("HERDR_SOCKET_PATH") and payload is not None:
+        with contextlib.suppress(Exception):
+            handle(payload, env, deadline=deadline)
+    if reply is not None:
+        print(reply)
     return 0

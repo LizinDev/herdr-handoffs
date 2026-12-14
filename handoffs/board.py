@@ -420,7 +420,7 @@ def start_popup(herdr, ledger, ask=input, say=print, candidates=None):
         say(f"  {i}. {c}")
     ans = ask("\nBrief (number or path): ").strip()
     path = candidates[int(ans) - 1] if ans.isdigit() and 0 < int(ans) <= len(candidates) else ans
-    kind = ask("Kind [codex/claude] (codex): ").strip() or "codex"
+    kind = ask("Kind [codex/claude/agy] (codex): ").strip() or "codex"
     cwd = ask(f"Directory ({ctx.get('focused_pane_cwd') or os.getcwd()}): ").strip() or ctx.get("focused_pane_cwd")
     try:
         plan = actions.plan_start(path, kind, cwd=cwd, workspace=ctx.get("workspace_id"), ledger=ledger,

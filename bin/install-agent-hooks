@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Register (or remove) `handoffs agent-hook` in Claude Code's and Codex's hook configs.
+"""Register (or remove) `handoffs agent-hook` in Claude Code's, Codex's and Antigravity CLI's hook configs.
 
-    bin/install-agent-hooks [--status | --uninstall] [--statusline] [--dry-run] [--claude PATH] [--codex PATH]
+    bin/install-agent-hooks [--status | --uninstall] [--statusline] [--dry-run] [--claude PATH] [--codex PATH] [--agy PATH]
 
 Adds one command hook per event (SubagentStart, SubagentStop, PreToolUse, Stop; Notification for Claude only) to
-~/.claude/settings.json and ~/.codex/hooks.json, beside Herdr's own integration hooks, pointing at this tree's
-bin/handoffs-run. The hook does nothing until the plugin config turns on "agent_tree", "agent_action" or
-"notify_audit". Codex asks you to review new hooks before it runs them ([hooks.state] trust).
+~/.claude/settings.json and ~/.codex/hooks.json, and a `handoffs` hook group (PreToolUse + Stop) to
+~/.gemini/config/hooks.json, beside Herdr's own integration hooks, pointing at this tree's bin/handoffs-run.
+The hook does nothing until the plugin config turns on "agent_tree", "agent_action" or "notify_audit".
+Codex asks you to review new hooks before it runs them ([hooks.state] trust).
 --statusline also sets Claude's `statusLine` to `handoffs statusline` (PLG-6), only when Claude has none or ours.
 
 Ownership (review 18/11, M02): an entry is ours only when its command is exactly `<a handoffs-run> agent-hook` (or
@@ -28,6 +29,8 @@ from pathlib import Path
 
 EVENTS = ("SubagentStart", "SubagentStop", "PreToolUse", "Stop")
 CLAUDE_ONLY = ("Notification",)   # PLG-7 audit (config notify_audit); Codex has no Notification hook
+AGY_EVENTS = ("PreToolUse", "Stop")   # Antigravity hooks.json: PreToolUse is grouped (matcher+hooks), Stop is flat
+AGY_KEY = "handoffs"
 RUN = Path(__file__).resolve().parent / "handoffs-run"
 COMMAND = f"{shlex.quote(str(RUN))} agent-hook"
 LINE = f"{shlex.quote(str(RUN))} statusline"
@@ -196,6 +199,69 @@ def status(cfg):
             for ev in EVENTS + CLAUDE_ONLY}
 
 
+def _without_ours_flat(items):
+    return [h for h in items if not ours(h)]
+
+
+def install_agy(cfg, created, first=True):
+    """Antigravity ~/.gemini/config/hooks.json: top-level key `handoffs` with grouped PreToolUse and flat Stop."""
+    if not isinstance(cfg.get(AGY_KEY), dict):
+        cfg[AGY_KEY] = {}
+        created.setdefault("hooks", True)
+    block = cfg[AGY_KEY]
+    changed = []
+    for ev in AGY_EVENTS:
+        before = block.get(ev)
+        items = before if isinstance(before, list) else []
+        if ev == "PreToolUse":
+            kept = _without_ours(items)
+            want = {"matcher": "*", "hooks": [{"type": "command", "command": COMMAND, "timeout": 5}]}
+        else:
+            kept = _without_ours_flat(items)
+            want = {"type": "command", "command": COMMAND, "timeout": 5}
+        if before is None or (first and isinstance(before, list) and before and not kept):
+            created.setdefault("events", [])
+            if ev not in created["events"]:
+                created["events"].append(ev)
+        kept.append(want)
+        if kept != items or before is None:
+            changed.append(ev)
+            block[ev] = kept
+    return cfg, changed
+
+
+def uninstall_agy(cfg, created):
+    block = cfg.get(AGY_KEY)
+    if not isinstance(block, dict):
+        return cfg, []
+    changed = []
+    made = set(created.get("events") or []) if created is not None else None
+    for ev in AGY_EVENTS:
+        items = block.get(ev)
+        if not isinstance(items, list):
+            continue
+        kept = _without_ours(items) if ev == "PreToolUse" else _without_ours_flat(items)
+        if kept == items:
+            continue
+        changed.append(ev)
+        if not kept and (made is None or ev in made):
+            del block[ev]
+        else:
+            block[ev] = kept
+    if changed and not block and (created is None or created.get("hooks")):
+        del cfg[AGY_KEY]
+    return cfg, changed
+
+
+def status_agy(cfg):
+    block = cfg.get(AGY_KEY) if isinstance(cfg.get(AGY_KEY), dict) else {}
+    return {
+        "PreToolUse": sum(1 for g in block.get("PreToolUse") or [] if isinstance(g, dict)
+                          for h in g.get("hooks") or [] if ours(h)),
+        "Stop": sum(1 for h in block.get("Stop") or [] if ours(h)),
+    }
+
+
 def backup(path):
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     for n in range(100):
@@ -216,11 +282,20 @@ def main():
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--statusline", action="store_true")
-    ap.add_argument("--claude", default=str(Path.home() / ".claude" / "settings.json"))
-    ap.add_argument("--codex", default=str(Path.home() / ".codex" / "hooks.json"))
+    ap.add_argument("--claude")
+    ap.add_argument("--codex")
+    ap.add_argument("--agy")
     a = ap.parse_args()
+    explicit = any((a.claude, a.codex, a.agy))
+    targets = []
+    if a.claude or not explicit:
+        targets.append(("claude", Path(a.claude or (Path.home() / ".claude" / "settings.json"))))
+    if a.codex or not explicit:
+        targets.append(("codex", Path(a.codex or (Path.home() / ".codex" / "hooks.json"))))
+    if a.agy or not explicit:
+        targets.append(("agy", Path(a.agy or (Path.home() / ".gemini" / "config" / "hooks.json"))))
     record = load_record()
-    for name, given in (("claude", Path(a.claude)), ("codex", Path(a.codex))):
+    for name, given in targets:
         # a symlinked config (dotfiles) is edited at its target, so the link stays and one record covers both (N07)
         path = given.resolve() if given.is_symlink() else given
         if not path.parent.is_dir():
@@ -239,19 +314,28 @@ def main():
         KNOWN.clear()
         KNOWN.update(c for c in record.get(key, {}).get("commands", []) if isinstance(c, str))
         if a.status:
-            line = cfg.get("statusLine")
-            print(f"{name}: {path} {status(cfg)}" + (
-                f" statusLine={'ours' if our_line(line) else 'other' if line else 'none'}" if name == "claude" else ""))
+            if name == "agy":
+                print(f"{name}: {path} {status_agy(cfg)}")
+            else:
+                line = cfg.get("statusLine")
+                print(f"{name}: {path} {status(cfg)}" + (
+                    f" statusLine={'ours' if our_line(line) else 'other' if line else 'none'}" if name == "claude" else ""))
             continue
         first = key not in record
         created = json.loads(json.dumps(record.get(key) or {}))
         if a.uninstall:
-            new, changed = uninstall(json.loads(json.dumps(cfg)), created if key in record else None)
+            if name == "agy":
+                new, changed = uninstall_agy(json.loads(json.dumps(cfg)), created if key in record else None)
+            else:
+                new, changed = uninstall(json.loads(json.dumps(cfg)), created if key in record else None)
         else:
             if not existed:
                 created.setdefault("file", True)
-            new, changed = install(json.loads(json.dumps(cfg)), EVENTS + CLAUDE_ONLY if name == "claude" else EVENTS,
-                                   created, first)
+            if name == "agy":
+                new, changed = install_agy(json.loads(json.dumps(cfg)), created, first)
+            else:
+                new, changed = install(json.loads(json.dumps(cfg)), EVENTS + CLAUDE_ONLY if name == "claude" else EVENTS,
+                                       created, first)
         if name == "claude" and (a.statusline or a.uninstall or our_line(cfg.get("statusLine"))):
             new, why = edit_line(new, not a.uninstall)
             if why == "statusLine":

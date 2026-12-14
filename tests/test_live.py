@@ -57,6 +57,10 @@ class Rules(unittest.TestCase):
                  (("Bash", {"command": "gh pr view 3"}), "git"),
                  (("Bash", {"command": "ls -la /tmp/contest"}), "shell"),
                  (("Bash", {"command": "cat latest.txt"}), "shell"),
+                 (("run_command", {"CommandLine": "cargo test --release"}), "testing"),
+                 (("run_command", {"CommandLine": "git status"}), "git"),
+                 (("edit_file", None), "editing"), (("search_web", None), "web"),
+                 (("invoke_subagent", None), "delegating"), (("swarm", None), "delegating"),
                  (("Bash", {"command": 42}), "shell"), (("Bash", "x"), "shell")]
         for (tool, inp), want in cases:
             self.assertEqual(live.classify(tool, inp), want, (tool, inp))
@@ -231,6 +235,41 @@ class Hook(SockCase):
             self.assertFalse((self.state / "live" / "w1_p1.json").exists())
         self.assertEqual(self.sock.requests, [])
 
+    def test_agy_camel_case_payload_and_json_stdout_in_both_builds(self):
+        builds = [[sys.executable, "-I", "-B", str(ROOT / "bin" / "handoffs")]] + ([[str(NATIVE)]] if NATIVE.exists()
+                                                                                   else [])
+        for i, argv in enumerate(builds):
+            with self.subTest(argv[-1]):
+                self.state = self.tmp / f"s-agy-{i}"
+                self.cfgdir = self.tmp / "c-agy"
+                self.cfgdir.mkdir(exist_ok=True)
+                (self.cfgdir / "config.json").write_text(json.dumps(ON))
+                self.sock.requests.clear()
+
+                def call(payload, **kw):
+                    p = subprocess.run([*argv, "agent-hook"], input=json.dumps(payload), capture_output=True, text=True,
+                                       env=self.env(**kw), timeout=20)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    return json.loads(p.stdout)
+
+                self.assertEqual(call({"hookEventName": "PreToolUse", "conversationId": "c1",
+                                       "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}),
+                                 {"decision": "allow"})
+                self.assertEqual(call({"hookEventName": "PreToolUse", "conversationId": "sub1",
+                                       "rootConversationId": "c1", "toolCall": {"name": "read_file", "args": {}}}),
+                                 {"decision": "allow"})
+                self.assertEqual(call({"hookEventName": "Stop", "conversationId": "sub1", "rootConversationId": "c1"}),
+                                 {"decision": "allow"})
+                self.assertEqual(call({"hookEventName": "Stop", "conversationId": "c1", "fullyIdle": True}),
+                                 {"decision": "allow"})
+                # Outside Herdr, agy hooks still emit valid JSON on stdout so the agent is never blocked.
+                self.assertEqual(call({"hookEventName": "PreToolUse", "conversationId": "c2",
+                                       "toolCall": {"name": "read_file", "args": {}}}, HERDR_ENV=""),
+                                 {"decision": "allow"})
+                toks = [r["params"]["tokens"] for r in self.sock.requests if r["method"] == "pane.report_metadata"]
+                self.assertEqual(toks, [{"ho_action": "git"}, {"ho_sub": "1 sub"}, {"ho_sub": None},
+                                        {"ho_action": None}])
+
 
 class StatusLine(SockCase):
     """PLG-6: `handoffs statusline` on Claude's status line input, both builds, live Herdr faked and absent."""
@@ -377,6 +416,34 @@ class Installer(Case):
         inst("--uninstall")
         self.assertEqual(json.loads(claude.read_text())["statusLine"], mine)
         self.assertEqual(json.loads(codex.read_text()), {"hooks": {"SessionStart": [herdr_hook]}})
+
+    def test_agy_install_and_uninstall_preserve_herdr_and_guard_hooks(self):
+        agy = self.tmp / "agy-hooks.json"
+        original = {
+            "herdr": {"PreInvocation": [{"type": "command", "command": "bash herdr-agent-state.sh session", "timeout": 10}]},
+            "class-c-guard": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/bin/guard"}]}]},
+        }
+        agy.write_text(json.dumps(original, indent=2))
+
+        def inst(*a):
+            p = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "install-agent-hooks"), "--agy", str(agy), *a],
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout
+
+        inst()
+        once = agy.read_text()
+        self.assertIn("already installed", inst())
+        self.assertEqual(agy.read_text(), once)
+        data = json.loads(once)
+        self.assertEqual(data["herdr"], original["herdr"])
+        self.assertEqual(data["class-c-guard"], original["class-c-guard"])
+        self.assertEqual(data["handoffs"]["PreToolUse"][0]["matcher"], "*")
+        self.assertTrue(data["handoffs"]["PreToolUse"][0]["hooks"][0]["command"].endswith("bin/handoffs-run agent-hook"))
+        self.assertTrue(data["handoffs"]["Stop"][0]["command"].endswith("bin/handoffs-run agent-hook"))
+        self.assertIn("{'PreToolUse': 1, 'Stop': 1}", inst("--status"))
+        inst("--uninstall")
+        self.assertEqual(json.loads(agy.read_text()), original)
 
 
 if __name__ == "__main__":

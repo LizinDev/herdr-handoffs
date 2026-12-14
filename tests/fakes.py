@@ -256,3 +256,23 @@ def codex_rollout(root, session, cwd, started, *, reply=None, limit_error=False,
     p = d / f"rollout-{started[:19].replace(':', '-')}-{session}.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     return p
+
+
+def agy_transcript(root, session, steps, prompt="go", prompt_t=None):
+    """steps: [(iso time, content or None, input_tokens, cache_read_tokens, output_tokens, model)].
+    Writes <root>/<session>/.system_generated/logs/transcript.jsonl."""
+    d = Path(root) / session / ".system_generated" / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    t0 = prompt_t or (steps[0][0] if steps else "2026-12-13T10:00:00Z")
+    recs = [{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": t0, "content": prompt}]
+    for i, (t, content, inp, cache, out, model) in enumerate(steps, 1):
+        rec = {"step_index": i, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+               "created_at": t, "model": model, "input_tokens": inp, "cache_read_tokens": cache,
+               "output_tokens": out}
+        if content is not None:
+            rec["content"] = content
+        recs.append(rec)
+    p = d / "transcript.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    return p

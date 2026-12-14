@@ -36,7 +36,7 @@ const READ: &[&str] = &[
     "ReadMcpResourceTool",
     "LSP",
 ];
-const EDIT: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file"];
+const EDIT: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file", "edit_file"];
 const SHELL: &[&str] = &[
     "Bash",
     "shell",
@@ -47,8 +47,10 @@ const SHELL: &[&str] = &[
     "BashOutput",
     "Monitor",
     "PowerShell",
+    "run_command",
+    "manage_task",
 ];
-const WEB: &[&str] = &["WebFetch", "WebSearch", "web_search", "web_fetch"];
+const WEB: &[&str] = &["WebFetch", "WebSearch", "web_search", "web_fetch", "search_web"];
 const AGENT: &[&str] = &[
     "Agent",
     "Task",
@@ -62,6 +64,12 @@ const AGENT: &[&str] = &[
     "collaborationwait_agent",
     "collaborationclose_agent",
     "collaborationresume_agent",
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "send_message",
+    "swarm",
+    "run_workflow",
 ];
 const PLAN: &[&str] =
     &["TodoWrite", "update_plan", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "EnterPlanMode", "ExitPlanMode"];
@@ -133,7 +141,7 @@ fn s(v: &Value, cap: usize) -> String {
 
 fn command(input: &Value) -> String {
     let Some(o) = input.as_object() else { return String::new() };
-    for k in ["command", "cmd"] {
+    for k in ["command", "cmd", "CommandLine"] {
         match o.get(k) {
             Some(Value::String(t)) => return t.clone(),
             Some(Value::Array(a)) => return a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "),
@@ -177,15 +185,61 @@ pub fn classify(tool: &Value, input: &Value) -> &'static str {
     "tool"
 }
 
-/// "claude" or "codex" from the transcript path of a hook payload, else "".
+/// "claude", "codex" or "agy" from the transcript path of a hook payload, else "".
 pub fn agent_kind(payload: &Value) -> &'static str {
-    let t = g(payload, "transcript_path").as_str().unwrap_or("");
+    let t = g(payload, "transcript_path")
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| g(payload, "transcriptPath").as_str())
+        .unwrap_or("");
     if t.contains("/.codex/") {
         "codex"
     } else if t.contains("/.claude/") {
         "claude"
+    } else if t.contains("/.gemini/") {
+        "agy"
     } else {
         ""
+    }
+}
+
+/// Map an Antigravity CLI camelCase hook payload onto the Claude/Codex snake_case field names. Pure.
+pub fn normalize(ev: &Value) -> Value {
+    let Some(obj) = ev.as_object() else { return ev.clone() };
+    if obj.contains_key("hook_event_name") {
+        return ev.clone();
+    }
+    let Some(name) = obj.get("hookEventName").and_then(Value::as_str) else { return ev.clone() };
+    let conv = obj.get("conversationId").and_then(Value::as_str).unwrap_or("");
+    let root = obj.get("rootConversationId").and_then(Value::as_str).unwrap_or("");
+    let is_sub = !conv.is_empty() && !root.is_empty() && conv != root;
+    let mapped_name = if is_sub && name == "Stop" { "SubagentStop" } else { name };
+    let mut out = Map::new();
+    out.insert("hook_event_name".into(), json!(mapped_name));
+    out.insert("session_id".into(), json!(if is_sub { root } else { conv }));
+    if is_sub {
+        out.insert("agent_id".into(), json!(conv));
+    }
+    if let Some(tp) = obj.get("transcriptPath").and_then(Value::as_str) {
+        out.insert("transcript_path".into(), json!(tp));
+    }
+    if let Some(tc) = obj.get("toolCall").and_then(Value::as_object) {
+        if let Some(n) = tc.get("name") {
+            out.insert("tool_name".into(), n.clone());
+        }
+        if let Some(a) = tc.get("args") {
+            out.insert("tool_input".into(), a.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn agy_reply(payload: &Value) -> Option<&'static str> {
+    let name = payload.as_object()?.get("hookEventName")?.as_str()?;
+    if matches!(name, "PreToolUse" | "Stop") {
+        Some(r#"{"decision":"allow"}"#)
+    } else {
+        Some("{}")
     }
 }
 
@@ -221,6 +275,8 @@ fn stop(st: &mut Value, cid: &str, now: i64) {
 /// The state after one hook payload at `now` (seconds). Pure (live.py apply: only a root event binds or changes
 /// the session; old root sessions and stopped child ids are remembered).
 pub fn apply(state: &Value, ev: &Value, now: i64, cfg: &Value) -> Value {
+    let norm = normalize(ev);
+    let ev = &norm;
     let mut st = if state.is_object() { state.clone() } else { new_state("", "") };
     let name = g(ev, "hook_event_name").as_str().unwrap_or("");
     let session = s(g(ev, "session_id"), 128);
@@ -863,11 +919,13 @@ fn in_herdr() -> bool {
     env("HERDR_ENV").as_deref() == Some("1") && env("HERDR_PANE_ID").is_some() && env("HERDR_SOCKET_PATH").is_some()
 }
 
-/// `handoffs agent-hook`: one hook payload from Claude or Codex.
+/// `handoffs agent-hook`: one hook payload from Claude, Codex or agy.
 pub fn handle(payload: &Value, cfg: Option<&Value>, deadline: Option<Instant>) -> Value {
     if !in_herdr() {
         return json!({"skipped": "not in a Herdr pane"});
     }
+    let norm = normalize(payload);
+    let payload = &norm;
     let (pane, sock) = (env("HERDR_PANE_ID").unwrap_or_default(), env("HERDR_SOCKET_PATH").unwrap_or_default());
     let name = g(payload, "hook_event_name").as_str().unwrap_or("");
     if !payload.is_object() || !(EVENTS.contains(&name) || name == "Notification") {
@@ -965,10 +1023,13 @@ pub fn main() -> i32 {
         }
     }
     let Ok(text) = std::str::from_utf8(&bytes) else { return 0 };
-    if !in_herdr() {
-        return 0;
-    }
     let payload = loads(if text.trim().is_empty() { "{}" } else { text }).unwrap_or(Value::Null);
-    handle(&payload, None, Some(deadline));
+    let reply = agy_reply(&payload);
+    if in_herdr() {
+        handle(&payload, None, Some(deadline));
+    }
+    if let Some(out) = reply {
+        println!("{out}");
+    }
     0
 }

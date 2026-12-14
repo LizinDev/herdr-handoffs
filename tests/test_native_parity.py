@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 from tests.base import Case
-from tests.fakes import claude_transcript, codex_rollout
+from tests.fakes import agy_transcript, claude_transcript, codex_rollout
 from handoffs import actions, assess, board, brief, display, live, transcripts
 from handoffs.herdr import Lookup
 from handoffs.ledger import Ledger
@@ -73,6 +73,19 @@ class Parity(Case):
                 for now in (0, 1794040287, 1794040289, 1794106545):
                     self.same(transcripts.limit_hit(info, now), self.native("limit-hit", stdin={"info": info, "now": now}))
 
+    def test_agy_transcripts(self):
+        root = self.tmp / "agy"
+        cases = [
+            agy_transcript(root, "a1", [
+                ("2026-12-13T10:00:05Z", None, 9596, 0, 289, "gemini-4-neon-xhigh"),
+                ("2026-12-13T10:01:30Z", "ACK X\n- done é ✓", 2867, 306508, 1200, "gemini-4-neon-xhigh"),
+            ], prompt="ACK X", prompt_t="2026-12-13T10:00:01Z"),
+            agy_transcript(root, "a2", [], prompt="ACK X", prompt_t="2026-12-13T11:00:00Z"),
+        ]
+        for f in cases:
+            with self.subTest(f.parent.parent.parent.name):
+                self.same(transcripts.agy(f), self.native("transcript", "agy", f))
+
     # ---- brief, names --------------------------------------------------------------------------------------------
 
     def test_briefs(self):
@@ -96,7 +109,7 @@ class Parity(Case):
     def test_default_names(self):
         for att in (A, "HARNESS-REVIEW-20261107.a14", "PHASE0-20261107.a2", "x.a1", "ÉÉ-20261107-q.a3", "abc",
                     "A" * 60 + "-20261107.a99", "-1-2-20261107.b2", "CTL-20261107.a1"):
-            for kind in ("codex", "claude"):
+            for kind in ("codex", "claude", "agy"):
                 with self.subTest(att):
                     self.assertEqual(actions.default_name(kind, att), self.native("name", kind, att))
 
@@ -263,7 +276,8 @@ class Parity(Case):
         cmds = ["pytest -q", "python3 -m unittest discover", "cargo test --release", "cd rust&&cargo test", "go test ./...",
                 "npm run test", "make -j4", "bin/build-native", "cargo clippy", "npm run build", "git status",
                 "gh pr list", "ls", "echo contest", "cat makefile", "x;git log", "(pytest)", "", "tsc --noEmit"]
-        inputs = [None, "x", {"command": 42}] + [{"command": c} for c in cmds] + [{"cmd": c.split()} for c in cmds]
+        inputs = [None, "x", {"command": 42}] + [{"command": c} for c in cmds] + [{"cmd": c.split()} for c in cmds] + \
+            [{"CommandLine": c} for c in cmds]
         cases = [[t, i] for t in tools for i in inputs]
         self.same([live.classify(t, i) for t, i in cases], self.native("classify", stdin=cases))
 

@@ -2,11 +2,11 @@
 
 You are installing the `agent.handoffs` Herdr plugin on the user's machine. Work through the steps in order. Show
 the user what each step changes before you change their config files. Ask before you edit `~/.claude/settings.json`,
-`~/.codex/hooks.json` or `~/.config/herdr/config.toml`. Every step can be undone; "Uninstall" at the end says how.
+`~/.codex/hooks.json`, `~/.gemini/config/hooks.json` or `~/.config/herdr/config.toml`. Every step can be undone; "Uninstall" at the end says how.
 
-Requirements: Linux, Herdr 0.9.1 or newer (0.9.5 recommended: `herdr --version`), Claude Code and/or Codex. No local
+Requirements: Linux, Herdr 0.9.1 or newer (0.9.5 recommended: `herdr --version`), Claude Code, Codex and/or Antigravity CLI (`agy`). No local
 models are used or needed. Update Herdr with `herdr update`, or on NixOS through nixpkgs (`nix flake update` and a
-rebuild): `herdr update` doesn't work on Nix installs. Hand-offs only tracks Claude Code and Codex agents. Other agents
+rebuild): `herdr update` doesn't work on Nix installs. Hand-offs tracks Claude Code, Codex and Antigravity CLI (`agy`) agents. Other agents
 Herdr knows about (opencode, for example) keep working in Herdr but get no hand-off state.
 
 **Home Manager / NixOS:** if any config file below is a symlink into `/nix/store`, don't edit it in place (it's
@@ -61,13 +61,14 @@ The plugin finds each agent's transcript by the session Herdr records. Herdr rec
 
 ```bash
 herdr integration status
-herdr integration install claude     # and/or: herdr integration install codex
+herdr integration install claude     # and/or: codex, antigravity-cli
 ```
 
 ## 4. The agent hooks (optional: subagents, current action, Claude status line)
 
-`bin/install-agent-hooks` adds `handoffs agent-hook` to Claude Code's `~/.claude/settings.json` and Codex's
-`~/.codex/hooks.json` (SubagentStart, SubagentStop, PreToolUse, Stop; plus Notification for Claude). It backs up
+`bin/install-agent-hooks` adds `handoffs agent-hook` to Claude Code's `~/.claude/settings.json`, Codex's
+`~/.codex/hooks.json` (SubagentStart, SubagentStop, PreToolUse, Stop; plus Notification for Claude) and Antigravity CLI's
+`~/.gemini/config/hooks.json` (`handoffs` group: PreToolUse and Stop). It backs up
 each changed file first, is idempotent, and `--uninstall` removes exactly what it added.
 
 ```bash

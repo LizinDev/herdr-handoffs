@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from tests.base import Case, iso
-from tests.fakes import claude_transcript, codex_rollout
+from tests.fakes import agy_transcript, claude_transcript, codex_rollout
 from handoffs import transcripts, brief
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "claude"
@@ -126,6 +126,31 @@ class CodexRollout(Case):
         os.utime(old, (1, 1))
         self.assertEqual(transcripts.codex_file(None, "/w", since="2026-11-07T09:59:00+00:00"), new)
         self.assertIsNone(transcripts.codex_file(None, "/other", since="2026-11-07T09:59:00+00:00"))
+
+
+class AgyTranscript(Case):
+    def test_reply_tokens_peak_and_safe_session_lookup(self):
+        p = agy_transcript(
+            os.environ["AGY_BRAIN"], "conv-1",
+            [(iso(10), None, 9000, 0, 200, "gemini-4-neon-xhigh"),
+             (iso(2), "ACK Z.a1\n- verified", 2500, 30000, 500, "gemini-4-neon-xhigh")],
+            prompt="ACK Z.a1", prompt_t=iso(11))
+        self.assertEqual(transcripts.agy_file("conv-1"), p)
+        self.assertIsNone(transcripts.agy_file("../conv-1"))
+        self.assertIsNone(transcripts.agy_file("a/b"))
+        r = transcripts.for_agent({"agent": "agy", "agent_session": {"agent": "agy", "kind": "id", "value": "conv-1"}})
+        self.assertEqual(r["agent"], "agy")
+        self.assertEqual(r["model"], "gemini-4-neon-xhigh")
+        self.assertEqual(r["last_reply"]["text"], "ACK Z.a1\n- verified")
+        self.assertEqual(r["replies"], 2)
+        self.assertEqual(r["output_tokens"], 700)
+        self.assertEqual(r["input_tokens"], 9000 + 2500 + 30000)
+        self.assertEqual(r["peak_context"], 32500)
+        self.assertGreaterEqual(r["wall_s"], 9 * 60)
+
+    def test_user_prompt_never_counts_as_reply(self):
+        p = agy_transcript(os.environ["AGY_BRAIN"], "conv-2", [], prompt="ACK Z.a2")
+        self.assertIsNone(transcripts.agy(p)["last_reply"])
 
 
 class Briefs(Case):

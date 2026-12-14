@@ -1,10 +1,10 @@
 ---
 name: handoffs
 description: >
-  Delegate a task to another coding agent (Claude Code or Codex) in its own Herdr tab and follow it to a verified
+  Delegate a task to another coding agent (Claude Code, Codex or Antigravity CLI `agy`) in its own Herdr tab and follow it to a verified
   result with the Hand-offs plugin: write a brief with an attempt ID, start the agent, watch it without polling,
   read its exact last reply, its token usage and its report. Use when the user asks to hand off, delegate, "send this
-  to codex/claude in another tab", run a review round with another agent, or check on a delegated agent. Requires
+  to codex/claude/agy in another tab", run a review round with another agent, or check on a delegated agent. Requires
   Herdr (HERDR_ENV=1) and the agent.handoffs plugin linked.
 ---
 
@@ -52,7 +52,9 @@ Attempt IDs are `<UPPER-SLUG>-<yyyymmdd>.a<n>`. A retry of the same task is `.a2
 ```
 
 This creates a tab, starts the agent, sends one line ("read the brief, first line ACK ...") and records it. Native
-agent options go after `--` (for example `-- --sandbox workspace-write`). Use `--kind claude` for a Claude Code delegate.
+agent options go after `--` (for example `-- --sandbox workspace-write`). Use `--kind claude` for a Claude Code
+delegate or `--kind agy` for an Antigravity CLI delegate. Note that Herdr can mark `agy` `idle` while background tasks
+or subagents are still running — wait for the fresh transcript ACK and named report before treating it as finished.
 
 If it prints that the agent is blocked at startup (a trust-folder dialog), tell the user which tab needs them.
 After they answer it, send the stored prompt once with `"$H" prompt <attempt>`. Never type into the pane yourself.

@@ -14,9 +14,10 @@ from handoffs.herdr import Herdr  # noqa: E402
 from handoffs.ledger import Ledger, now_iso, sha256  # noqa: E402
 from tests.fakes import FakeHerdr  # noqa: E402
 
-ENV = ("HANDOFFS_STATE_DIR", "HANDOFFS_CONFIG_DIR", "CLAUDE_PROJECTS", "CODEX_SESSIONS", "HERDR_WORKSPACE_ID",
-       "HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "HERDR_SOCKET_PATH", "HERDR_PLUGIN_CONTEXT_JSON",
-       "XDG_STATE_HOME", "XDG_CONFIG_HOME", "HERDR_BIN_PATH", "HERDR_PANE_ID", "HERDR_ENV", "FAKE_HERDR_STATE")
+ENV = ("HANDOFFS_STATE_DIR", "HANDOFFS_CONFIG_DIR", "CLAUDE_PROJECTS", "CODEX_SESSIONS", "AGY_BRAIN",
+       "HERDR_WORKSPACE_ID", "HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "HERDR_SOCKET_PATH",
+       "HERDR_PLUGIN_CONTEXT_JSON", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "HERDR_BIN_PATH", "HERDR_PANE_ID",
+       "HERDR_ENV", "FAKE_HERDR_STATE")
 
 CFG = {"notify": True,
        "sound": {"needs_user": "none", "completed": "none", "no_ack": "request", "limited": "request",
@@ -44,6 +45,7 @@ class Case(unittest.TestCase):
         os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg-config")
         os.environ["CLAUDE_PROJECTS"] = str(self.tmp / "claude")
         os.environ["CODEX_SESSIONS"] = str(self.tmp / "codex")
+        os.environ["AGY_BRAIN"] = str(self.tmp / "agy")
         os.environ["HERDR_WORKSPACE_ID"] = "w1"
         os.environ["HERDR_BIN_PATH"] = str(self.tmp / "no-herdr-here")   # a stray real call fails, never reaches Herdr
         self.fake = FakeHerdr()

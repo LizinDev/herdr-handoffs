@@ -14,10 +14,15 @@ Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<session id>.jsonl
     limit       = task_complete.error.codex_error_info == "usage_limit_exceeded", and the last token_count.rate_limits
                   (primary = 5 h window, secondary = 7 d window: used_percent, resets_at epoch)
     tokens      = the last token_count.info.total_token_usage; model/effort from the last turn_context
+Antigravity CLI (agy): ~/.gemini/antigravity-cli/brain/<session id>/.system_generated/logs/transcript.jsonl
+    last reply  = the last PLANNER_RESPONSE record with non-empty `content` (USER_INPUT/GENERIC never count)
+    tokens      = summed input_tokens + cache_read_tokens and output_tokens across PLANNER_RESPONSE steps;
+                  peak context = max(input_tokens + cache_read_tokens) of one step
 
-Formats verified on this machine 2026-11-07 (Claude Code transcripts; Codex CLI 0.167.0 rollouts). Both are
-undocumented internals: every field is optional here. A missing or unreadable transcript is "ACK unknown" in
-assess.py, never a screen read. CLAUDE_PROJECTS / CODEX_SESSIONS override the roots (tests).
+Formats verified on this machine 2026-11-07 (Claude Code transcripts; Codex CLI 0.167.0 rollouts) and 2026-12-13
+(Antigravity CLI 1.5.13). All are undocumented internals: every field is optional here. A missing or unreadable
+transcript is "ACK unknown" in assess.py, never a screen read. CLAUDE_PROJECTS / CODEX_SESSIONS / AGY_BRAIN override
+the roots (tests).
 """
 import collections
 import datetime as dt
@@ -93,6 +98,16 @@ def codex_file(session_id=None, cwd=None, since=None):
             continue
         return p
     return None
+
+
+def agy_file(session_id=None):
+    """Antigravity CLI transcript by conversation id under AGY_BRAIN (~/.gemini/antigravity-cli/brain)."""
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    if "/" in session_id or "\\" in session_id or session_id in (".", ".."):
+        return None
+    p = _root("AGY_BRAIN", ".gemini/antigravity-cli/brain") / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+    return p if p.is_file() else None
 
 
 # ---- reading ------------------------------------------------------------------------------------------------------
@@ -217,6 +232,59 @@ def codex(path):
     }
 
 
+def _ival(v):
+    if isinstance(v, bool):
+        return 1 if v else 0
+    if isinstance(v, (int, float)):
+        return int(v)
+    return 0
+
+
+def agy(path):
+    """Read an Antigravity CLI transcript.jsonl: last PLANNER_RESPONSE text, summed tokens, peak context and wall time."""
+    path = Path(path)
+    last = model = None
+    replies = total_in = total_out = peak = 0
+    stamps = []
+    for r in _iter_json(path):
+        typ = r.get("type")
+        if r.get("created_at") and typ in ("USER_INPUT", "PLANNER_RESPONSE"):
+            stamps.append(r["created_at"])
+        if typ != "PLANNER_RESPONSE":
+            continue
+        replies += 1
+        if r.get("model"):
+            model = r["model"]
+        inp = _ival(r.get("input_tokens"))
+        cache = _ival(r.get("cache_read_tokens"))
+        out = _ival(r.get("output_tokens"))
+        total_in += inp + cache
+        total_out += out
+        if inp + cache > peak:
+            peak = inp + cache
+        raw = r.get("content")
+        text = raw.strip() if isinstance(raw, str) else ""
+        if text:
+            last = {"text": text, "t": r.get("created_at")}
+    t = sorted(filter(None, map(_ts, stamps)))
+    t0, t1 = (t[0], t[-1]) if t else (None, None)
+    return {
+        "agent": "agy", "file": str(path), "parser": PARSER, "model": model, "last_reply": last,
+        "replies": replies, "output_tokens": total_out, "input_tokens": total_in, "peak_context": peak,
+        "started": t0.isoformat() if t0 else None, "ended": t1.isoformat() if t1 else None,
+        "wall_s": round((t1 - t0).total_seconds()) if t0 and t1 else 0,
+        "limit": None, "error": None,
+    }
+
+
+def parse_for_kind(kind, path):
+    if kind == "claude":
+        return claude(path)
+    if kind == "agy":
+        return agy(path)
+    return codex(path)
+
+
 def locate(agent_info, since=None):
     """The transcript file of a Herdr agent record (agent get/list), or None."""
     kind = (agent_info or {}).get("agent")
@@ -226,6 +294,8 @@ def locate(agent_info, since=None):
         return claude_file(sess, cwd)
     if kind == "codex":
         return codex_file(sess, cwd, since)
+    if kind == "agy":
+        return agy_file(sess)
     return None
 
 
@@ -234,7 +304,7 @@ def for_agent(agent_info, since=None):
     f = locate(agent_info, since)
     if f is None:
         return None
-    return claude(f) if (agent_info or {}).get("agent") == "claude" else codex(f)
+    return parse_for_kind((agent_info or {}).get("agent"), f)
 
 
 def limit_hit(info, now=None):

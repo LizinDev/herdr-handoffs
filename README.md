@@ -1,6 +1,6 @@
 # Hand-offs: a Herdr plugin for watched hand-offs between coding agents
 
-`agent.handoffs` lets one coding agent (Claude Code, Codex) delegate work to another agent in its own
+`agent.handoffs` lets one coding agent (Claude Code, Codex, Antigravity CLI `agy`) delegate work to another agent in its own
 [Herdr](https://github.com/herdrdev/herdr) tab. It then tells you, from the delegate's **transcript** rather than the
 screen, whether the work actually finished. Linux, Herdr 0.9.1+ (0.9.5 recommended). It needs no local models,
 GPU or network service.
@@ -29,8 +29,8 @@ skill, the plugin config and the Herdr config.
   a fresh identity check; adopted tabs are never closed), agent-panel view.
 - **Notifications only for what Herdr can't know**: ACK seen or missing, report missing, usage limit.
 - **Optional extras**: animated icon for working agents, short tab titles, a Claude Code status line
-  (`ctx 42% · 5h 23% · ◆ rev needs you +1 · ● 3 · 2 sub`), and subagents plus the current action from Claude's and
-  Codex's own hooks (`bin/install-agent-hooks`).
+  (`ctx 42% · 5h 23% · ◆ rev needs you +1 · ● 3 · 2 sub`), and subagents plus the current action from Claude's,
+  Codex's and Antigravity CLI's own hooks (`bin/install-agent-hooks`).
 - **`handoffs watch`** for the delegating agent: event-driven, prints only lines that need action, exits at the end.
 
 The plugin never types into a pane, never answers a permission prompt and never opens a TCP socket. The tests
@@ -106,7 +106,7 @@ skills/handoffs/         Claude Code skill: how to delegate and verify with this
 flake.nix, shell.nix     Nix build of the binary and a dev shell
 bin/handoffs-run         entry point: native build or Python fallback
 bin/build-native[-nix]   build rust/ into bin/handoffs-native
-bin/install-agent-hooks  add/remove agent-hook and the status line in Claude's and Codex's configs
+bin/install-agent-hooks  add/remove agent-hook and the status line in Claude's, Codex's and agy's configs
 bin/notify-report        notification coverage report (config notify_audit)
 handoffs/                the Python package (stdlib only): herdr client, ledger, transcripts, assess, observer,
                          display, hook, watch, actions, board, spin, titles, live, audit

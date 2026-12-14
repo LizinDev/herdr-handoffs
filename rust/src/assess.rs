@@ -119,11 +119,7 @@ pub fn gather(entry: &Value, live: Option<&Lookup>, herdr: &Herdr) -> Result<Fac
     if let Some(f) = transcripts::locate(a, since_of(entry).as_deref()) {
         if let Some(mt) = crate::util::mtime(&f) {
             facts.transcript_mtime = Some(Ts::local_secs(mt));
-            facts.transcript = Some(if g(a, "agent").as_str() == Some("claude") {
-                transcripts::claude(&f)
-            } else {
-                transcripts::codex(&f)
-            });
+            facts.transcript = Some(transcripts::parse_for_kind(g(a, "agent").as_str(), &f));
         }
     }
     facts.report = report_state(g(entry, "report"), prompted);

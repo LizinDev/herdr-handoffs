@@ -747,7 +747,7 @@ pub fn start_popup(herdr: &Herdr, ledger: &Ledger) -> crate::error::Result<i32> 
         _ => ans,
     };
     let kind = {
-        let k = ask("Kind [codex/claude] (codex): ").trim().to_string();
+        let k = ask("Kind [codex/claude/agy] (codex): ").trim().to_string();
         if k.is_empty() {
             "codex".to_string()
         } else {

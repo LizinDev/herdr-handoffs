@@ -129,6 +129,20 @@ pub fn codex_file(session: Option<&str>, cwd: Option<&str>, since: Option<&str>)
     None
 }
 
+/// Antigravity CLI transcript by conversation id under AGY_BRAIN (~/.gemini/antigravity-cli/brain).
+pub fn agy_file(session: Option<&str>) -> Option<PathBuf> {
+    let sid = session.filter(|s| !s.is_empty())?;
+    if sid.contains('/') || sid.contains('\\') || sid == "." || sid == ".." {
+        return None;
+    }
+    let p = root("AGY_BRAIN", ".gemini/antigravity-cli/brain")
+        .join(sid)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    p.is_file().then_some(p)
+}
+
 // ---- reading ---------------------------------------------------------------------------------------------------
 
 pub fn claude_files(path: &Path) -> Vec<PathBuf> {
@@ -415,6 +429,75 @@ pub fn codex(path: &Path) -> Value {
     ])
 }
 
+pub fn agy(path: &Path) -> Value {
+    let mut last = Value::Null;
+    let mut model = Value::Null;
+    let mut replies = 0i64;
+    let mut total_in = 0i64;
+    let mut total_out = 0i64;
+    let mut peak = 0i64;
+    let mut stamps: Vec<Value> = vec![];
+    for r in iter_json(path) {
+        let typ = g(&r, "type").as_str();
+        if truthy(g(&r, "created_at")) && matches!(typ, Some("USER_INPUT") | Some("PLANNER_RESPONSE")) {
+            stamps.push(g(&r, "created_at").clone());
+        }
+        if typ != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+        replies += 1;
+        if truthy(g(&r, "model")) {
+            model = g(&r, "model").clone();
+        }
+        let inp = ival(g(&r, "input_tokens"));
+        let cache = ival(g(&r, "cache_read_tokens"));
+        let out = ival(g(&r, "output_tokens"));
+        total_in += inp + cache;
+        total_out += out;
+        if inp + cache > peak {
+            peak = inp + cache;
+        }
+        if let Some(raw) = g(&r, "content").as_str() {
+            let text = raw.trim();
+            if !text.is_empty() {
+                last = json!({"text": text, "t": g(&r, "created_at")});
+            }
+        }
+    }
+    let mut t: Vec<Ts> = stamps.iter().filter_map(ts_of).collect();
+    t.sort();
+    let t0 = t.first().copied();
+    let t1 = t.last().copied();
+    let wall = match (t0, t1) {
+        (Some(a), Some(b)) => pyround(b.minus(&a)),
+        _ => 0,
+    };
+    obj(vec![
+        ("agent", json!("agy")),
+        ("file", json!(path.display().to_string())),
+        ("parser", json!(PARSER)),
+        ("model", model),
+        ("last_reply", last),
+        ("replies", json!(replies)),
+        ("output_tokens", json!(total_out)),
+        ("input_tokens", json!(total_in)),
+        ("peak_context", json!(peak)),
+        ("started", t0.map(|t| json!(t.iso())).unwrap_or(Value::Null)),
+        ("ended", t1.map(|t| json!(t.iso())).unwrap_or(Value::Null)),
+        ("wall_s", json!(wall)),
+        ("limit", Value::Null),
+        ("error", Value::Null),
+    ])
+}
+
+pub fn parse_for_kind(kind: Option<&str>, path: &Path) -> Value {
+    match kind {
+        Some("claude") => claude(path),
+        Some("agy") => agy(path),
+        _ => codex(path),
+    }
+}
+
 /// The transcript file of a Herdr agent record (agent get/list), or None.
 pub fn locate(agent: &Value, since: Option<&str>) -> Option<PathBuf> {
     let kind = g(agent, "agent").as_str();
@@ -424,13 +507,14 @@ pub fn locate(agent: &Value, since: Option<&str>) -> Option<PathBuf> {
     match kind {
         Some("claude") => claude_file(sess, cwd),
         Some("codex") => codex_file(sess, cwd, since),
+        Some("agy") => agy_file(sess),
         _ => None,
     }
 }
 
 pub fn for_agent(agent: &Value, since: Option<&str>) -> Option<Value> {
     let f = locate(agent, since)?;
-    Some(if g(agent, "agent").as_str() == Some("claude") { claude(&f) } else { codex(&f) })
+    Some(parse_for_kind(g(agent, "agent").as_str(), &f))
 }
 
 /// (window, resets_at) when Codex stopped on its usage limit or a window is at 100 %; else None.
