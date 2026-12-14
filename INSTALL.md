@@ -83,8 +83,16 @@ On NixOS without a global `python3`, run it as `nix shell nixpkgs#python3 -c pyt
 don't run the installer, because it can't write there. Instead, add the same entries to the user's home-manager
 config (`programs.claude-code.settings.hooks` or wherever they keep it). Each entry is a command hook whose command
 is `REPO/bin/handoffs-run agent-hook`, for the events listed above, and for the status line
-`REPO/bin/handoffs-run statusline`. Antigravity's file has its own shape: a top-level `handoffs` key with a grouped
-`PreToolUse` (matcher + hooks) and a flat `Stop` (`--dry-run` prints it). Show them the diff and let them run `home-manager switch` themselves.
+`REPO/bin/handoffs-run statusline`. Antigravity's file has its own shape (`install_agy` in `bin/install-agent-hooks`):
+
+```json
+{"handoffs": {
+  "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "REPO/bin/handoffs-run agent-hook", "timeout": 5}]}],
+  "Stop": [{"type": "command", "command": "REPO/bin/handoffs-run agent-hook", "timeout": 5}]
+}}
+```
+
+Show them the diff and let them run `home-manager switch` themselves.
 
 `--statusline` sets Claude's status line only when none is set (or it is ours). Leave it out if the user already
 has one they like.

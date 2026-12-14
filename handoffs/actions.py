@@ -203,7 +203,8 @@ def ranked(herdr, ledger=None):
             continue   # seen already (Herdr: done = idle and not yet seen)
         if phase in PRIORITY:
             out.append((PRIORITY[phase], e))
-    out.sort(key=lambda x: (x[0], x[1].get("phase_ts") or ""))
+    # Same key as Rust: a corrupt non-string phase_ts sorts as "" instead of failing the comparison.
+    out.sort(key=lambda x: (x[0], x[1].get("phase_ts") if isinstance(x[1].get("phase_ts"), str) else ""))
     return out
 
 

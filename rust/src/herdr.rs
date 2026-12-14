@@ -519,21 +519,20 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// One whole line, None at EOF; a read timeout is an Err of kind WouldBlock/TimedOut (partial data kept).
+    /// One whole line, None at EOF (an unfinished last line is dropped, as in Python); invalid UTF-8 comes back
+    /// as an empty line, which no JSON parse accepts. A read timeout is an Err of kind WouldBlock/TimedOut
+    /// (partial data kept).
     fn next_line(&mut self) -> Result<Option<String>> {
         loop {
             if let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.buf.drain(..=i).collect();
-                return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                return Ok(Some(String::from_utf8(line).unwrap_or_default()));
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
                 Ok(0) => {
-                    if self.buf.is_empty() {
-                        return Ok(None);
-                    }
-                    let line = std::mem::take(&mut self.buf);
-                    return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                    self.buf.clear();
+                    return Ok(None);
                 }
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -553,7 +552,8 @@ impl Subscription {
             match self.next_line() {
                 Ok(None) => return Ok(Next::Closed),
                 Ok(Some(l)) => {
-                    if let Some(v) = loads(&l) {
+                    // Only JSON objects are events (Python skips anything else too).
+                    if let Some(v) = loads(&l).filter(Value::is_object) {
                         return Ok(Next::Event(v));
                     }
                 }
@@ -616,5 +616,56 @@ fn connect_nonblocking(path: &str, deadline: Instant) -> std::io::Result<UnixStr
         let stream = UnixStream::from_raw_fd(fd);
         stream.set_nonblocking(false)?;
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// A one-shot Herdr socket: the first connection gets `reply` and is closed.
+    fn serve(reply: &'static [u8]) -> (Herdr, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("handoffs-sub-{}-{}", std::process::id(), reply.len()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("h{:p}.sock", reply.as_ptr()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req = [0u8; 4096];
+                let _ = conn.read(&mut req);
+                let _ = conn.write_all(reply);
+            }
+        });
+        (Herdr { bin: "herdr".into(), socket_path: Some(path.to_string_lossy().into_owned()) }, path)
+    }
+
+    fn subscribed(reply: &'static [u8]) -> Result<Subscription> {
+        let (h, path) = serve(reply);
+        let r = h.subscribe(json!([]), 1.0);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        r
+    }
+
+    #[test]
+    fn ack_must_be_a_whole_object_line_with_a_result() {
+        // Same rule as handoffs/herdr.py subscribe(): these all fail there too.
+        for bad in [&b"{\"result\":{}}"[..], b"{\"result\":\"\xff\"}\n", b"{\"error\":\"x\",\"result\":{}}\n",
+                    b"[]\n", b"{}\n", b"not json\n", b""] {
+            let bad: &'static [u8] = Box::leak(bad.to_vec().into_boxed_slice());
+            assert!(subscribed(bad).is_err(), "accepted {:?}", String::from_utf8_lossy(bad));
+        }
+        assert!(subscribed(b"{\"result\":{}}\n").is_ok());
+    }
+
+    #[test]
+    fn non_object_lines_are_not_events() {
+        let mut sub = subscribed(b"{\"result\":{}}\nnull\n[]\n{\"event\":\"pane.closed\",\"data\":{}}\n{\"x\":").unwrap();
+        assert!(matches!(sub.next(), Ok(Next::Event(v)) if v["event"] == "pane.closed"));
+        // The unfinished last line is dropped at EOF, as in Python.
+        assert!(matches!(sub.next(), Ok(Next::Closed)));
     }
 }

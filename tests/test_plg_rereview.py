@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDS = ([sys.executable, "-I", "-B", str(ROOT / "bin/handoffs")],
-          [str(ROOT / "rust/target/release/handoffs")])
+          [os.environ.get("HANDOFFS_BIN") or str(ROOT / "rust/target/release/handoffs")])
 PANE = "w1:p1"
 
 
