@@ -1,15 +1,47 @@
 """`handoffs watch` over the fake Herdr socket (events.subscribe) and without a socket (bounded polling)."""
 import io
 import os
+import unittest
+from unittest.mock import Mock, patch
 import threading
 import time
 
 from tests.base import Case, iso
 from tests.fakes import FakeSocket, claude_transcript
 from handoffs import watch
-from handoffs.herdr import Herdr
+from handoffs.herdr import Herdr, HerdrError
 
 A = "X-20261107.a1"
+
+
+class SubscriptionTests(unittest.TestCase):
+    def test_manifest_delivers_pane_closed(self):
+        import tomllib
+        from pathlib import Path
+        manifest = Path(__file__).resolve().parents[1] / "herdr-plugin.toml"
+        events = tomllib.loads(manifest.read_text())["events"]
+        self.assertTrue(any(e["on"] == "pane.closed" and e["command"][-1] == "hook" for e in events))
+
+    def test_partial_event_survives_quiet_ticks(self):
+        sock = Mock()
+        sock.recv.side_effect = [b'{"result":{}}\n{"event":', *[TimeoutError()] * 4,
+                                 b'"pane.closed","data":{"pane_id":"w1:p5"}}\n']
+        herdr = Herdr()
+        with patch.object(herdr, "_connect", return_value=sock) as connect:
+            wake = watch.Events(herdr, "w1:p5")
+            for _ in range(4):
+                self.assertFalse(wake(0.01))
+            self.assertTrue(wake(0.1))
+            connect.assert_called_once()
+            wake.gen.close()
+
+    def test_invalid_handshake_closes_socket(self):
+        sock = Mock()
+        sock.recv.return_value = b"invalid\n"
+        herdr = Herdr()
+        with patch.object(herdr, "_connect", return_value=sock), self.assertRaises(HerdrError):
+            herdr.subscribe([])
+        sock.close.assert_called_once()
 
 
 class Watch(Case):

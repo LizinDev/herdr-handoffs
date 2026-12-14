@@ -54,6 +54,44 @@ class Lookup:
         return f"Lookup({self.state!r}, {self.agent!r}, {self.error!r})"
 
 
+class Subscription:
+    """Keep unfinished lines across socket timeouts, including bytes received with the ack."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.pending = bytearray()
+
+    def close(self):
+        self.sock.close()
+
+    def readline(self):
+        while b"\n" not in self.pending:
+            chunk = self.sock.recv(8192)
+            if not chunk:
+                return b""
+            self.pending.extend(chunk)
+        end = self.pending.index(b"\n") + 1
+        line = self.pending[:end]
+        del self.pending[:end]
+        return line
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        while True:
+            line = self.readline()
+            if not line:
+                self.close()
+                raise StopIteration
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                return event
+
+
 class Herdr:
     def __init__(self, bin_path=None, runner=None, socket_path=None):
         self.bin = bin_path or os.environ.get("HERDR_BIN_PATH") or "herdr"
@@ -236,25 +274,21 @@ class Herdr:
         """Yield event envelopes ({"event": ..., "data": {...}}) from events.subscribe. The first line is the ack.
         `timeout` bounds the wait for each line (socket.timeout propagates so callers can do housekeeping)."""
         s = self._connect(10)
-        s.sendall((json.dumps({"id": "handoffs:sub", "method": "events.subscribe",
-                               "params": {"subscriptions": subscriptions}}) + "\n").encode())
-        f = s.makefile("rb")
-        ack = json.loads(f.readline() or b"{}")
-        if "error" in ack:
-            s.close()
-            raise HerdrError(f"events.subscribe: {ack['error']}")
-        s.settimeout(timeout)
+        stream = Subscription(s)
         try:
-            while True:
-                line = f.readline()
-                if not line:
-                    return
-                try:
-                    yield json.loads(line)
-                except ValueError:
-                    continue
-        finally:
-            s.close()
+            s.sendall((json.dumps({"id": "handoffs:sub", "method": "events.subscribe",
+                                   "params": {"subscriptions": subscriptions}}) + "\n").encode())
+            ack = json.loads(stream.readline())
+            if not isinstance(ack, dict) or "error" in ack or "result" not in ack:
+                raise HerdrError("events.subscribe: invalid acknowledgement")
+            s.settimeout(timeout)
+            return stream
+        except ValueError as exc:
+            stream.close()
+            raise HerdrError("events.subscribe: invalid acknowledgement") from exc
+        except BaseException:
+            stream.close()
+            raise
 
     def view_set(self, label="hand-offs"):
         """Agent panel: delegates this plugin tracks, plus anything blocked, attention first (agent.view.set)."""

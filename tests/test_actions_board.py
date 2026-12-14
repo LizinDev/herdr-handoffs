@@ -267,6 +267,17 @@ class JumpReply(Case):
         self.assertEqual(actions.jump(self.herdr, self.ledger)["attempt"], "B.a1")
         self.assertEqual(self.fake.of("agent", "focus")[-1], ["agent", "focus", "w1:p7"])
 
+    def test_reply_and_usage_use_bound_session(self):
+        from tests.fakes import claude_transcript
+        self.register(attempt=A, kind="claude", name="cl", created_tab=False)
+        self.fake.add_agent("w1:p5", "cl", status="idle", cwd="/w")
+        self.fake.agents["w1:p5"].pop("agent", None)
+        self.fake.agents["w1:p5"].pop("agent_session", None)
+        self.ledger.append("status", A, status="idle", agent_session={"agent": "claude", "value": "bound"})
+        claude_transcript(os.environ["CLAUDE_PROJECTS"], "/w", "bound", [(iso(9), "answer", {}, "m")])
+        self.assertEqual(actions.reply(A, self.herdr, self.ledger)[1], "answer")
+        self.assertEqual(actions.usage(A, self.herdr, self.ledger)["last_reply"]["text"], "answer")
+
     def test_reply_prefers_the_transcript_and_labels_the_screen(self):
         from tests.fakes import claude_transcript
         claude_transcript(os.environ["CLAUDE_PROJECTS"], "/w", "c1", [(iso(1), "ACK R.a1\nthe answer", {}, "m")])

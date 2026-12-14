@@ -3,6 +3,7 @@
 //!     agent prompt   send()  <- start, prompt_pending
 //!     tab close      close
 //!     agent start / tab create   start
+use crate::assess;
 use crate::brief;
 use crate::display;
 use crate::error::{action, Error, Result};
@@ -504,8 +505,9 @@ pub fn reply(target: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(String, St
     let e = ledger.find(target);
     let key = e.as_ref().map(|e| pystr(g(e, "pane"))).unwrap_or_else(|| target.to_string());
     let Some(info) = herdr.agent(&key) else { return action(format!("no live agent {}", pyrepr_str(target))) };
-    let since = e.as_ref().and_then(|e| g(e, "prompted_at").as_str().map(String::from));
-    let tr = transcripts::for_agent(&info, since.as_deref());
+    let entry = e.as_ref().unwrap_or(&Value::Null);
+    let since = assess::since_of(entry);
+    let tr = transcripts::for_agent(&assess::transcript_agent(entry, &info), since.as_deref());
     if let Some(tr) = &tr {
         let last = g(tr, "last_reply");
         if let Some(t) = g(last, "text").as_str().filter(|t| !t.is_empty()) {
@@ -531,8 +533,9 @@ pub fn usage(target: &str, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
             return Ok(u.clone());
         }
     }
-    let since = e.as_ref().and_then(|e| g(e, "prompted_at").as_str().map(String::from));
-    match transcripts::for_agent(&info.unwrap_or(json!({})), since.as_deref()) {
+    let entry = e.as_ref().unwrap_or(&Value::Null);
+    let since = assess::since_of(entry);
+    match transcripts::for_agent(&assess::transcript_agent(entry, &info.unwrap_or(json!({}))), since.as_deref()) {
         Some(tr) if truthy(&tr) => Ok(tr),
         _ => action(format!("no transcript found for {}", pyrepr_str(target))),
     }

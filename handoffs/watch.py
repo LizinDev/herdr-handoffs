@@ -74,6 +74,7 @@ class Events:
                 return True   # re-read Herdr: we may have missed an event
         try:
             for ev in self.gen:
+                self.failures = 0
                 data = (ev or {}).get("data") or {}
                 if data.get("pane_id") in (None, self.pane):
                     return True
@@ -81,8 +82,10 @@ class Events:
             self.failures += 1
             return True
         except (socket.timeout, TimeoutError):
+            self.failures = 0
             return False
         except (OSError, HerdrError):
+            self.gen.close()
             self.gen = None
             self.failures += 1
             return True
@@ -139,6 +142,9 @@ def run(key, exit_on="done", blocked="auto", heartbeat=None, poll=10, timeout_s=
         last = obs.run(wake=wake, on_step=on_step, max_s=timeout_s if timeout_s else float("inf"))
     except _Stop:
         return state["code"]
+    finally:
+        if wake and wake.gen is not None:
+            wake.gen.close()
     e = ledger.entry(attempt) or {}
     if e.get("closed") or last == "closed":
         return 1

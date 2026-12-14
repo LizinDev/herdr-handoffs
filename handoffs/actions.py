@@ -288,7 +288,7 @@ def reply(target, herdr, ledger=None, lines=120):
     info = herdr.agent(e["pane"] if e else target)
     if not info:
         raise ActionError(f"no live agent {target!r}")
-    tr = transcripts.for_agent(info, since=(e or {}).get("prompted_at"))
+    tr = transcripts.for_agent(assess.transcript_agent(e or {}, info), since=assess.since_of(e or {}))
     last = (tr or {}).get("last_reply")
     if last and last.get("text"):
         return f"transcript {tr['file']} ({last.get('t')})", last["text"]
@@ -305,7 +305,7 @@ def usage(target, herdr, ledger=None):
     info = herdr.agent(e["pane"] if e else target)
     if info is None and e and e.get("usage"):
         return e["usage"]
-    tr = transcripts.for_agent(info or {}, since=(e or {}).get("prompted_at"))
+    tr = transcripts.for_agent(assess.transcript_agent(e or {}, info), since=assess.since_of(e or {}))
     if not tr:
         raise ActionError(f"no transcript found for {target!r}")
     return tr

@@ -27,6 +27,10 @@ on = "pane.exited"
 command = ["/bin/sh", "bin/handoffs-run", "hook"]
 
 [[events]]
+on = "pane.closed"
+command = ["/bin/sh", "bin/handoffs-run", "hook"]
+
+[[events]]
 on = "tab.closed"
 command = ["/bin/sh", "bin/handoffs-run", "hook"]
 
