@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fold the notification audit (config "notify_audit", handoffs/audit.py) into the coverage matrix of the research's
-§5.4 (PLG-7): for each state change Herdr saw, which other sources alerted the person too.
+"""Report, for each agent state change Herdr saw, which notifications reached you (config "notify_audit").
+
+Reads the notification audit log written by handoffs/audit.py and folds it into a coverage matrix.
 
     bin/notify-report [--since ISO] [--json] [--file PATH]
 
@@ -157,9 +158,10 @@ def render(rep):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--since")
-    ap.add_argument("--json", action="store_true")
-    ap.add_argument("--file", action="append")
+    ap.add_argument("--since", help="count only changes from this ISO 8601 time on")
+    ap.add_argument("--json", action="store_true", help="print JSON")
+    ap.add_argument("--file", action="append",
+                    help="audit log to read, repeatable (default: notify-audit.jsonl and .1 in the state directory)")
     a = ap.parse_args()
     since = ts(a.since) if a.since else None
     if a.since and since is None:

@@ -53,8 +53,8 @@ Attempt IDs are `<UPPER-SLUG>-<yyyymmdd>.a<n>`. A retry of the same task is `.a2
 
 This creates a tab, starts the agent, sends one line ("read the brief, first line ACK ...") and records it. Native
 agent options go after `--` (for example `-- --sandbox workspace-write`). Use `--kind claude` for a Claude Code
-delegate or `--kind agy` for an Antigravity CLI delegate. Note that Herdr can mark `agy` `idle` while background tasks
-or subagents are still running — wait for the fresh transcript ACK and named report before treating it as finished.
+delegate or `--kind agy` for an Antigravity CLI delegate. Herdr can mark `agy` `idle` while background tasks or
+subagents are still running: wait for the fresh transcript ACK and the named report before treating it as finished.
 
 If it prints that the agent is blocked at startup (a trust-folder dialog), tell the user which tab needs them.
 After they answer it, send the stored prompt once with `"$H" prompt <attempt>`. Never type into the pane yourself.
@@ -71,15 +71,21 @@ when the hand-off ends:
 "$H" watch TOPIC-20261202.a1 --exit-on actionable
 ```
 
-What the lines mean:
+Each line is `<time> <TAG> <agent> <attempt>` plus a detail. Exit codes: `0` completed, `1` gone or closed, `2`
+another actionable result, `3` timeout (`--timeout S`). What the tags mean:
 
-| state | what to do |
+| tag | what to do |
 |---|---|
-| `needs_user` / blocked | the agent waits for a permission or a question; tell the user which tab. Do not approve for them |
-| `limited` | the agent hit a usage limit; say when it resets, and resume with "continue" after that |
-| `no_ack` | it stopped without the ACK line; read its last reply and decide |
-| `no_report` | ACK seen but the report file is missing |
-| `completed` | ACK + report: go to step 4 |
+| `STARTUP_BLOCKED` | the agent waits at a startup dialog; tell the user which tab, then run `"$H" prompt <attempt>` after they answer it |
+| `NEEDS_USER` | the agent waits for a permission or a question; tell the user which tab. Do not approve for them. Printed only when the plugin is not enabled in Herdr (the plugin notifies the user itself), or with `--blocked print` |
+| `LIMITED` | the agent hit a usage limit; say when it resets, and resume with "continue" after that |
+| `NO_ACK` | it stopped without the ACK line; read its last reply and decide |
+| `ACK_UNKNOWN` | no transcript was found, so the ACK cannot be checked; read its last reply and the report |
+| `NO_REPORT` | ACK seen but the report file is missing |
+| `COMPLETED` | ACK + report: go to step 4 |
+| `GONE` | the agent's pane is gone or runs another agent |
+
+The full reference for every command is in the plugin's `docs/commands.md`.
 
 ## 4. Read the result and verify
 

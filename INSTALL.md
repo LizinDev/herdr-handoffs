@@ -115,18 +115,11 @@ trust new hooks once, the next time it starts.
 }
 ```
 
-| key | default | what it does |
-|---|---|---|
-| `glyphs` | `"ascii"` | icon set: `ascii` (safe everywhere), `nerd` (needs a Nerd Font), `geo` (`◌ ● ◆ ■ ◇ ○ ✓ ✕ ·`) or a map like `{"base": "geo", "working": "▶"}` |
-| `agent_marks` | `false` | publish `$ho_icon`/`$ho_lead` for every agent, not only hand-offs |
-| `spinner` | off | e.g. `"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"` animates working agents (needs `agent_marks`); costs Herdr a few % CPU |
-| `spinner_ms` | `250` | frame interval (minimum 50) |
-| `agent_tree` | `false` | subagents of each agent (needs step 4) |
-| `agent_action` | `false` | current action word: reading, editing, testing... (needs step 4) |
-| `tab_titles` | `false` | rename tabs the plugin created to `<icon> <attempt> <project>` |
-| `notify` | `true` | notifications Herdr can't know about: ACK seen/missing, report missing, usage limit |
-| `briefs_dir` | `"~/handoffs"` | where the start popup looks for `*BRIEF*.md` / `*PROMPT*.md` |
-| `notify_audit` | `false` | log notifications for `bin/notify-report` |
+`glyphs` picks the icon set (`geo` needs a font with Unicode shapes, `nerd` a Nerd Font, `ascii` works
+everywhere). `agent_marks` publishes icons for every agent. `agent_tree` and `agent_action` need step 4.
+`briefs_dir` is where the start popup looks for briefs. Every key, with its default, is in
+[docs/configuration.md](docs/configuration.md). Ask the user before turning on `spinner`: it costs the Herdr server a
+few percent of a CPU core.
 
 Apply it with `REPO/bin/handoffs-run refresh` (or restart the Herdr server).
 

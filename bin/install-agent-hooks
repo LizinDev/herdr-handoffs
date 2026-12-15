@@ -278,13 +278,14 @@ def backup(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--status", action="store_true")
-    ap.add_argument("--uninstall", action="store_true")
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--statusline", action="store_true")
-    ap.add_argument("--claude")
-    ap.add_argument("--codex")
-    ap.add_argument("--agy")
+    ap.add_argument("--status", action="store_true", help="show what is installed and change nothing")
+    ap.add_argument("--uninstall", action="store_true", help="remove exactly what an earlier install added")
+    ap.add_argument("--dry-run", action="store_true", help="print what would change")
+    ap.add_argument("--statusline", action="store_true",
+                    help="also set Claude Code's statusLine, only when none (or ours) is set")
+    ap.add_argument("--claude", metavar="PATH", help="Claude Code settings (default: ~/.claude/settings.json)")
+    ap.add_argument("--codex", metavar="PATH", help="Codex hooks (default: ~/.codex/hooks.json)")
+    ap.add_argument("--agy", metavar="PATH", help="Antigravity CLI hooks (default: ~/.gemini/config/hooks.json)")
     a = ap.parse_args()
     explicit = any((a.claude, a.codex, a.agy))
     targets = []

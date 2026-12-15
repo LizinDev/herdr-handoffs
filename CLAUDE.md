@@ -6,4 +6,4 @@
   or `cargo`.
 - To delegate work to another agent with this plugin, use `skills/handoffs/SKILL.md`.
 - When changing code: `handoffs/` (Python) and `rust/src/` (native) must stay in parity. Run the full test suite
-  with the native build present (README, "Tests") before calling a change done.
+  with the native build present (README, "Development") before calling a change done.

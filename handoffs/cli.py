@@ -1,21 +1,23 @@
 """handoffs: watched hand-offs between agents in Herdr (prototype).
 
-For the parent session (Claude in your own tab):
-  handoffs start --brief B.md --kind codex [--name N] [--cwd DIR] [--attempt ID] [--report R] [--dry-run] [-- ARGS]
-  handoffs adopt <agent> --attempt ID [--report R] [--brief B] [--since ISO]   register a pane you prompted
+The full reference is docs/commands.md. In short:
+
+For you or the delegating agent:
+  handoffs start --brief B.md [--kind codex|claude|agy] [--name N] [--cwd DIR] [--attempt ID] [--report R]
+                 [--prompt TEXT] [--workspace ID] [--dry-run] [-- AGENT-ARGS]
+  handoffs adopt <agent> --attempt ID [--report R] [--brief B] [--since ISO]   track an agent you prompted
   handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip] [--timeout S]
-  handoffs status [--json]                                          the board as text, one line per hand-off
-  handoffs reply <attempt|name|pane>                                exact last reply (transcript first)
-  handoffs usage <attempt|name|pane> [--json]                       tokens, time, model, Codex limits
-  handoffs prompt <attempt>                                         stored prompt after a startup block (once)
-  handoffs close [--yes]                                            close completed tabs this plugin created
-  handoffs import-v0 [--dry-run] [--from PATH]                      copy a v0 ledger into v1 (v0 left as is)
-For Herdr (manifest): hook, startup, refresh, jump, view, board, reply-popup, close-popup, start-popup, tabbar;
-`observe <attempt>` is the detached observer the hook starts; `spinner [--stop]` the animated icon
-(config "spinner" + "agent_marks") that startup starts.
-For Claude Code and Codex hooks (bin/install-agent-hooks): `agent-hook` reads one hook payload on stdin (subagents
-and the current action, config "agent_tree" / "agent_action"); `statusline` is Claude's status line command
-(context, rate limit, who needs you, how many work, own subagents; read-only).
+  handoffs status [--json]                       every agent and hand-off
+  handoffs reply <attempt|name|pane> [--json]    exact last reply, from the transcript
+  handoffs usage <attempt|name|pane> [--json]    tokens, time, model, Codex limits
+  handoffs prompt <attempt>                      send the stored prompt once after a startup dialog
+  handoffs close [--yes]                         close completed tabs this plugin created
+  handoffs import-v0 [--dry-run] [--from PATH]   copy a v0 ledger into v1 (the v0 file is only read)
+For Herdr (the manifest): hook, startup, refresh, jump, view, board, reply-popup, close-popup, start-popup,
+tabbar. `observe <attempt>` is the detached observer the hook starts. `spinner [--stop]` is the animated
+icon (config "spinner" and "agent_marks") that startup starts.
+For the agents' own hooks (bin/install-agent-hooks): `agent-hook` reads one hook payload on stdin (subagents and
+the current action, config "agent_tree" and "agent_action"). `statusline` is Claude Code's status line command.
 """
 import argparse
 import json
@@ -29,46 +31,65 @@ from .ledger import Ledger, LedgerError, import_v0, parse_ts
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="handoffs", description=__doc__.splitlines()[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("start")
-    s.add_argument("--brief", required=True)
-    s.add_argument("--kind", default="codex")
-    for opt in ("--name", "--cwd", "--attempt", "--report", "--prompt", "--workspace"):
-        s.add_argument(opt)
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument("native", nargs=argparse.REMAINDER)
-    a = sub.add_parser("adopt")
-    a.add_argument("target")
-    a.add_argument("--attempt", required=True)
-    a.add_argument("--report")
-    a.add_argument("--brief")
-    a.add_argument("--since")
-    w = sub.add_parser("watch")
-    w.add_argument("key")
-    w.add_argument("--exit-on", choices=("done", "actionable"), default="done")
-    w.add_argument("--blocked", choices=("auto", "print", "skip"), default="auto")
-    w.add_argument("--timeout", type=float)
-    w.add_argument("--heartbeat", type=float)
-    w.add_argument("--poll", type=float, default=10)
-    st = sub.add_parser("status")
-    st.add_argument("--json", action="store_true")
-    for name in ("reply", "usage", "prompt"):
-        p = sub.add_parser(name)
-        p.add_argument("key")
-        p.add_argument("--json", action="store_true")
-    c = sub.add_parser("close")
-    c.add_argument("--yes", action="store_true")
-    o = sub.add_parser("observe")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
+    s = sub.add_parser("start", help="start an agent in a new tab, prompt it and record the hand-off")
+    s.add_argument("--brief", required=True, help="the brief file (gives the attempt ID and the report path)")
+    s.add_argument("--kind", default="codex", help="codex, claude or agy (default: codex)")
+    for opt, h in (("--name", "Herdr agent name (default: <kind>-<slug>-<aN> from the attempt ID)"),
+                   ("--cwd", "working directory of the agent (default: the current directory)"),
+                   ("--attempt", "attempt ID (default: from the brief)"),
+                   ("--report", "report file the agent must write (default: from the brief)"),
+                   ("--prompt", "replace the one-line prompt"),
+                   ("--workspace", "Herdr workspace (default: $HERDR_WORKSPACE_ID)")):
+        s.add_argument(opt, help=h)
+    s.add_argument("--dry-run", action="store_true", help="print the plan as JSON and change nothing")
+    s.add_argument("native", nargs=argparse.REMAINDER, help="arguments for the agent, after --")
+    a = sub.add_parser("adopt", help="track an agent you prompted yourself")
+    a.add_argument("target", help="Herdr agent name or pane ID")
+    a.add_argument("--attempt", required=True, help="attempt ID")
+    a.add_argument("--report", help="report file the agent must write")
+    a.add_argument("--brief", help="the brief file")
+    a.add_argument("--since", help="ISO 8601 time with zone: replies before it never count")
+    w = sub.add_parser("watch", help="follow a hand-off and print only lines that need action")
+    w.add_argument("key", help="attempt ID or agent name")
+    w.add_argument("--exit-on", choices=("done", "actionable"), default="done",
+                   help="exit when the hand-off ends (done) or after the first printed line (actionable)")
+    w.add_argument("--blocked", choices=("auto", "print", "skip"), default="auto",
+                   help="print NEEDS_USER lines (auto: only when the plugin is not enabled in Herdr)")
+    w.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 3)")
+    w.add_argument("--heartbeat", type=float, help="seconds between file checks (default: config tick_s)")
+    w.add_argument("--poll", type=float, default=10, help="seconds between Herdr reads without a socket (default: 10)")
+    st = sub.add_parser("status", help="every agent and hand-off, as text or JSON")
+    st.add_argument("--json", action="store_true", help="print JSON")
+    for name, h in (("reply", "exact last reply of the agent, from its transcript"),
+                    ("usage", "tokens, time, model and Codex limits, from the transcript"),
+                    ("prompt", "send the stored prompt once, after a start blocked at a startup dialog")):
+        p = sub.add_parser(name, help=h)
+        p.add_argument("key", help="attempt ID, agent name or pane ID")
+        p.add_argument("--json", action="store_true", help="print JSON")
+    c = sub.add_parser("close", help="close completed tabs this plugin created (lists them without --yes)")
+    c.add_argument("--yes", action="store_true", help="close the matching tabs")
+    o = sub.add_parser("observe", help="(run by the hook) the detached observer of one attempt")
     o.add_argument("attempt")
-    iv = sub.add_parser("import-v0")
-    iv.add_argument("--dry-run", action="store_true")
-    iv.add_argument("--from", dest="src")
-    for name in ("hook", "startup", "refresh", "jump", "view", "board", "reply-popup", "close-popup", "start-popup",
-                 "tabbar", "agent-hook", "statusline"):
-        sub.add_parser(name)
-    sp = sub.add_parser("spinner")
-    sp.add_argument("--stop", action="store_true")
-    sp.add_argument("--ticks", type=int)
+    iv = sub.add_parser("import-v0", help="copy a v0 ledger into the v1 ledger (the v0 file is only read)")
+    iv.add_argument("--dry-run", action="store_true", help="print what would be added")
+    iv.add_argument("--from", dest="src", help="the v0 ledger (default: ledger.jsonl in the state directory)")
+    for name, h in (("hook", "(run by Herdr) pane and tab event hook"),
+                    ("startup", "(run by Herdr) rebuild the sidebar tokens and start background helpers"),
+                    ("refresh", "recheck every hand-off"),
+                    ("jump", "focus the agent that needs you"),
+                    ("view", "toggle the agent panel view: hand-offs and blocked agents first"),
+                    ("board", "(popup) the board"),
+                    ("reply-popup", "(popup) last reply of the focused agent"),
+                    ("close-popup", "(popup) close finished tabs"),
+                    ("start-popup", "(popup) start a hand-off from a brief"),
+                    ("tabbar", "one line for Herdr's tab bar"),
+                    ("agent-hook", "(run by agent hooks) read one hook payload on stdin"),
+                    ("statusline", "(run by Claude Code) status line from its input on stdin")):
+        sub.add_parser(name, help=h)
+    sp = sub.add_parser("spinner", help="(started by startup) animate the icon of working agents")
+    sp.add_argument("--stop", action="store_true", help="stop the running spinner and restore the static icons")
+    sp.add_argument("--ticks", type=int, help="stop after this many frames (tests)")
     args = ap.parse_args(argv)
     if args.cmd == "agent-hook":   # inside the agent's own hook: no ledger, at most one socket report per token
         return live.main()
