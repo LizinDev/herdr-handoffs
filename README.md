@@ -134,7 +134,7 @@ HANDOFFS_BIN="$PWD/rust/target/release/handoffs" python3 -I -B -m unittest disco
 cargo test --release --manifest-path rust/Cargo.toml       # unit tests of the native helpers
 ```
 
-The Python suite has about 320 tests and takes one to two minutes. It needs no live Herdr: every test runs with
+The Python suite has about 330 tests and takes one to two minutes. It needs no live Herdr: every test runs with
 temporary `XDG_*` directories and a fake Herdr (an in-process runner, `tests/fake_herdr_cli.py` as
 `HERDR_BIN_PATH`, or a fake Unix socket). Tests that need the native binary use `HANDOFFS_BIN`, or
 `rust/target/release/handoffs` when it is unset, and are skipped when neither exists. Give `HANDOFFS_BIN` as an
@@ -148,8 +148,8 @@ absolute path.
 - `tests/test_boundaries.py` and `tests/test_native_boundaries.py` hold the limits: no keys or text into panes, no
   TCP, `agent prompt` only from `start` and `prompt`, `tab close` only from `close`, an allowlist of Herdr CLI
   verbs, and the manifest checked against Herdr's hook events, contexts and placements.
-- `tests/test_transcripts.py` compares the Claude Code token counts with the `claude-session-usage.py` script of a
-  local `multiagent` skill and is skipped when that script is not installed.
+- `tests/test_transcripts.py` compares the Claude Code token counts with an optional local cross-check script,
+  `claude-session-usage.py`, and is skipped when that script is not installed.
 
 When you change code, change `handoffs/` and `rust/src/` together and run the full suite with the native build
 present. After changing a command or option in `handoffs/cli.py`, run `python3 tools/gen_help.py`.
