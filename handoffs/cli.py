@@ -4,13 +4,13 @@ The full reference is docs/commands.md. In short:
 
 For you or the delegating agent:
   handoffs start --brief B.md [--kind codex|claude|agy] [--name N] [--cwd DIR] [--attempt ID] [--report R]
-                 [--prompt TEXT] [--workspace ID] [--dry-run] [-- AGENT-ARGS]
+                 [--prompt TEXT] [--workspace ID] [--dry-run] [--json] [-- AGENT-ARGS]
   handoffs adopt <agent> --attempt ID [--report R] [--brief B] [--since ISO]   track an agent you prompted
-  handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip] [--timeout S]
+  handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip] [--timeout S] [--json]
   handoffs status [--json]                       every agent and hand-off
   handoffs reply <attempt|name|pane> [--json]    exact last reply, from the transcript
   handoffs usage <attempt|name|pane> [--json]    tokens, time, model, Codex limits
-  handoffs prompt <attempt>                      send the stored prompt once after a startup dialog
+  handoffs prompt <attempt> [--json]             send the stored prompt once after a startup dialog
   handoffs close [--yes]                         close completed tabs this plugin created
   handoffs import-v0 [--dry-run] [--from PATH]   copy a v0 ledger into v1 (the v0 file is only read)
 For Herdr (the manifest): hook, startup, refresh, jump, view, board, reply-popup, close-popup, start-popup,
@@ -29,10 +29,47 @@ from .herdr import Herdr, HerdrError
 from .ledger import Ledger, LedgerError, import_v0, parse_ts
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(prog="handoffs", description=__doc__.splitlines()[0])
+JSON_CMDS = ("start", "watch", "status", "reply", "usage", "prompt")   # commands that take --json
+# exit codes, shown by --help here and in the native build (docs/commands.md has the full table)
+EXITS = """exit codes:
+  0  success
+  1  operational error (watch: also gone or closed)
+  2  usage error (start: tab created but not prompted; watch: another actionable result)
+  3  watch: timeout
+--json works before or after the command. Full reference: docs/commands.md"""
+START_EXITS = "exit codes: 0 prompted (or --dry-run), 1 error, 2 tab created but not prompted (or a usage error)"
+WATCH_EXITS = ("exit codes: 0 completed, 1 gone, closed or error, 2 another actionable result (or a usage error), "
+               "3 timeout")
+PROMPT_EXITS = "exit codes: 0 evaluated (sent, or skipped because it was already sent), 1 refused or error, " \
+    "2 usage error"
+
+
+def envelope(result=None, code=None, message=None):
+    """The JSON envelope of the newer --json outputs (start, watch, prompt): one object on stdout."""
+    if code:
+        return {"schema": 1, "ok": False, "error": {"code": code, "message": message}}
+    return {"schema": 1, "ok": True, "result": result}
+
+
+def hoist_json(argv):
+    """`handoffs --json CMD ...` is `handoffs CMD --json ...` (the flag works before or after the command)."""
+    if len(argv) >= 2 and argv[0] == "--json" and argv[1] in JSON_CMDS:
+        return [argv[1], "--json", *argv[2:]]
+    return argv
+
+
+ERROR_CODES = ((actions.ActionError, "action_failed"), (HerdrError, "herdr_failed"), (LedgerError, "ledger_failed"),
+               (OSError, "os_error"))
+
+
+def parser():
+    """The argument parser (the native build's --help text is generated from it: tests/test_agent_json.py)."""
+    fmt = argparse.RawDescriptionHelpFormatter
+    ap = argparse.ArgumentParser(prog="handoffs", description=__doc__.splitlines()[0], formatter_class=fmt,
+                                 epilog=EXITS)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
-    s = sub.add_parser("start", help="start an agent in a new tab, prompt it and record the hand-off")
+    s = sub.add_parser("start", help="start an agent in a new tab, prompt it and record the hand-off",
+                       epilog=START_EXITS)
     s.add_argument("--brief", required=True, help="the brief file (gives the attempt ID and the report path)")
     s.add_argument("--kind", default="codex", help="codex, claude or agy (default: codex)")
     for opt, h in (("--name", "Herdr agent name (default: <kind>-<slug>-<aN> from the attempt ID)"),
@@ -43,6 +80,7 @@ def main(argv=None):
                    ("--workspace", "Herdr workspace (default: $HERDR_WORKSPACE_ID)")):
         s.add_argument(opt, help=h)
     s.add_argument("--dry-run", action="store_true", help="print the plan as JSON and change nothing")
+    s.add_argument("--json", action="store_true", help="print one JSON object (the receipt, or the plan with --dry-run)")
     s.add_argument("native", nargs=argparse.REMAINDER, help="arguments for the agent, after --")
     a = sub.add_parser("adopt", help="track an agent you prompted yourself")
     a.add_argument("target", help="Herdr agent name or pane ID")
@@ -50,7 +88,7 @@ def main(argv=None):
     a.add_argument("--report", help="report file the agent must write")
     a.add_argument("--brief", help="the brief file")
     a.add_argument("--since", help="ISO 8601 time with zone: replies before it never count")
-    w = sub.add_parser("watch", help="follow a hand-off and print only lines that need action")
+    w = sub.add_parser("watch", help="follow a hand-off and print only lines that need action", epilog=WATCH_EXITS)
     w.add_argument("key", help="attempt ID or agent name")
     w.add_argument("--exit-on", choices=("done", "actionable"), default="done",
                    help="exit when the hand-off ends (done) or after the first printed line (actionable)")
@@ -59,14 +97,19 @@ def main(argv=None):
     w.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 3)")
     w.add_argument("--heartbeat", type=float, help="seconds between file checks (default: config tick_s)")
     w.add_argument("--poll", type=float, default=10, help="seconds between Herdr reads without a socket (default: 10)")
+    w.add_argument("--json", action="store_true",
+                   help="print the lines on stderr and one JSON object with the final result on stdout")
     st = sub.add_parser("status", help="every agent and hand-off, as text or JSON")
     st.add_argument("--json", action="store_true", help="print JSON")
     for name, h in (("reply", "exact last reply of the agent, from its transcript"),
-                    ("usage", "tokens, time, model and Codex limits, from the transcript"),
-                    ("prompt", "send the stored prompt once, after a start blocked at a startup dialog")):
+                    ("usage", "tokens, time, model and Codex limits, from the transcript")):
         p = sub.add_parser(name, help=h)
         p.add_argument("key", help="attempt ID, agent name or pane ID")
         p.add_argument("--json", action="store_true", help="print JSON")
+    p = sub.add_parser("prompt", help="send the stored prompt once, after a start blocked at a startup dialog",
+                       epilog=PROMPT_EXITS)
+    p.add_argument("key", help="attempt ID")
+    p.add_argument("--json", action="store_true", help="print one JSON object: whether it was sent, and why not")
     c = sub.add_parser("close", help="close completed tabs this plugin created (lists them without --yes)")
     c.add_argument("--yes", action="store_true", help="close the matching tabs")
     o = sub.add_parser("observe", help="(run by the hook) the detached observer of one attempt")
@@ -90,7 +133,60 @@ def main(argv=None):
     sp = sub.add_parser("spinner", help="(started by startup) animate the icon of working agents")
     sp.add_argument("--stop", action="store_true", help="stop the running spinner and restore the static icons")
     sp.add_argument("--ticks", type=int, help="stop after this many frames (tests)")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def help_text(cmd=None):
+    """The --help text of the native build, from parser() in one fixed layout (no terminal width, no colour).
+    tools/gen_help.py writes it into rust/src/help.rs; None for an unknown command."""
+    ap = parser()
+    sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {c.dest: c.help for c in sub._choices_actions}
+    if cmd is None:
+        out = ["usage: handoffs [--json] <command> [options]", "", ap.description, "", "commands:"]
+        out += [f"  {n:<12}  {helps.get(n) or ''}".rstrip() for n in sub.choices]
+        out += ["", "Run `handoffs <command> --help` for its options.", ap.epilog]
+        return "\n".join(out) + "\n"
+    p = sub.choices.get(cmd)
+    if p is None:
+        return None
+    pos = [a for a in p._actions if not a.option_strings]
+    opts = [a for a in p._actions if a.option_strings and not isinstance(a, argparse._HelpAction)]
+
+    def meta(a):
+        if a.nargs == argparse.REMAINDER:
+            return "[-- AGENT-ARGS]"
+        return f"[<{a.dest}>]" if a.nargs == "?" else f"<{a.dest}>"
+
+    def flag(a):
+        if a.nargs == 0:
+            return a.option_strings[0]
+        value = "|".join(a.choices) if a.choices else a.dest.upper()
+        return f"{a.option_strings[0]} {value}"
+
+    def what(a):
+        h = a.help or ""
+        if a.choices and not a.option_strings:
+            h = (h + "; " if h else "") + "one of: " + ", ".join(a.choices)
+        return h + (" (required)" if a.required and a.option_strings else "")
+
+    usage = ["handoffs", cmd] + [meta(a) for a in pos if a.nargs != argparse.REMAINDER] + (
+        ["[options]"] if opts else []) + [meta(a) for a in pos if a.nargs == argparse.REMAINDER]
+    out = ["usage: " + " ".join(usage), "", helps[cmd]]
+    def table(rows):
+        w = min(max(len(k) for k, _ in rows), 26)
+        return [f"  {k:<{w}}  {v}".rstrip() if len(k) <= w else f"  {k}\n  {'':<{w}}  {v}".rstrip() for k, v in rows]
+
+    if pos:
+        out += ["", "arguments:"] + table([(meta(a), what(a)) for a in pos])
+    out += ["", "options:"] + table([("-h, --help", "print this help and exit")] + [(flag(a), what(a)) for a in opts])
+    if p.epilog:
+        out += ["", p.epilog]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    args = parser().parse_args(hoist_json(sys.argv[1:] if argv is None else list(argv)))
     if args.cmd == "agent-hook":   # inside the agent's own hook: no ledger, at most one socket report per token
         return live.main()
     if args.cmd == "statusline":   # read-only: no state directory is created
@@ -100,8 +196,11 @@ def main(argv=None):
     herdr, ledger = Herdr(), Ledger()
     try:
         return dispatch(args, herdr, ledger)
-    except (actions.ActionError, HerdrError, LedgerError) as e:
+    except (actions.ActionError, HerdrError, LedgerError, OSError) as e:
         print(f"handoffs {args.cmd}: {e}", file=sys.stderr)
+        if args.cmd in ("start", "watch", "prompt") and args.json:
+            code = next(c for t, c in ERROR_CODES if isinstance(e, t))
+            print(json.dumps(envelope(code=code, message=str(e))))
         return 1
 
 
@@ -112,9 +211,14 @@ def dispatch(args, herdr, ledger):
         plan = actions.plan_start(args.brief, args.kind, args.name, args.cwd, args.attempt, args.report, args.prompt,
                                   args.workspace, native, ledger, {a.get("name") for a in herdr.agents()})
         if args.dry_run:
-            print(json.dumps(plan, indent=1))
+            print(json.dumps(envelope({"dry_run": True, "plan": plan})) if args.json else json.dumps(plan, indent=1))
             return 0
         r = actions.start(plan, herdr, ledger)
+        if args.json:
+            print(json.dumps(envelope({"dry_run": False, "attempt": r["attempt"], "name": r["name"], "tab": r["tab"],
+                                       "pane": r["pane"], "prompted": r["prompted"], "note": r.get("note") or None,
+                                       "watch": f"handoffs watch {r['attempt']}"})))
+            return 0 if r["prompted"] else 2
         print(f"{'PROMPTED' if r['prompted'] else 'NOT PROMPTED'} {r['name']} {r['attempt']} tab {r['tab']} pane "
               f"{r['pane']}" + (f" — {r['note']}" if r.get("note") else "") +
               f"\nwatch: handoffs watch {r['attempt']}")
@@ -126,7 +230,15 @@ def dispatch(args, herdr, ledger):
         print(f"ADOPTED {r['name'] or r['pane']} {r['attempt']} (the plugin will not close this tab)")
         return 0
     if cmd == "watch":
-        return watch.run(args.key, args.exit_on, args.blocked, args.heartbeat, args.poll, args.timeout, herdr, ledger)
+        if not args.json:
+            return watch.run(args.key, args.exit_on, args.blocked, args.heartbeat, args.poll, args.timeout, herdr,
+                             ledger)
+        rec = {}
+        rc = watch.run(args.key, args.exit_on, args.blocked, args.heartbeat, args.poll, args.timeout, herdr, ledger,
+                       out=sys.stderr, record=rec)
+        err = rec.pop("error", None)
+        print(json.dumps(envelope(code=err["code"], message=err["message"]) if err else envelope(rec)))
+        return rc
     if cmd == "status":
         if args.json:
             ag = herdr.agents()
@@ -153,7 +265,10 @@ def dispatch(args, herdr, ledger):
         return 0
     if cmd == "prompt":
         r = actions.prompt_pending(args.key, herdr, ledger)
-        print(f"PROMPTED {args.key}" if r["sent"] else f"NOT SENT {args.key}: {r['reason']}")
+        if args.json:
+            print(json.dumps(envelope({"attempt": args.key, "sent": r["sent"], "reason": r.get("reason") or None})))
+        else:
+            print(f"PROMPTED {args.key}" if r["sent"] else f"NOT SENT {args.key}: {r['reason']}")
         return 0
     if cmd == "close":
         fin = actions.finished(herdr, ledger)

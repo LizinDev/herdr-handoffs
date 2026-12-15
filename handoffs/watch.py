@@ -14,6 +14,7 @@ records for the attempt, whoever recorded them (this process, a hook, a detached
   first printed line (one wake per actionable event for a background command).
 
 Exit codes: 0 completed, 1 gone/closed or error, 2 another actionable result, 3 timeout.
+With a `record` dict (`watch --json`), run() fills it with the final result (final(), below) or with an "error".
 """
 import datetime as dt
 import socket
@@ -91,14 +92,37 @@ class Events:
             return True
 
 
+OUTCOMES = {0: "completed", 2: "actionable", 3: "timeout"}
+
+
+def final(entry, code):
+    """The `watch --json` result: how the watch ended (`outcome`, one per exit code; 1 is "gone" or "closed") and the
+    hand-off as the ledger has it then."""
+    closed = entry.get("closed") and entry.get("phase") != "gone"
+    outcome = ("closed" if closed else "gone") if code == 1 else OUTCOMES[code]
+    return {"attempt": entry.get("attempt"), "name": entry.get("name"), "outcome": outcome,
+            "phase": entry.get("phase"), "ack_state": entry.get("ack_state"), "detail": entry.get("detail") or None,
+            "timed_out": code == 3}
+
+
 def run(key, exit_on="done", blocked="auto", heartbeat=None, poll=10, timeout_s=None, herdr=None, ledger=None,
-        cfg=None, out=sys.stdout, clock=time.monotonic):
+        cfg=None, out=sys.stdout, clock=time.monotonic, record=None):
     herdr, ledger, cfg = herdr or Herdr(), ledger or Ledger(), dict(cfg or paths.config())
     entry = ledger.find(key)
     if not entry:
-        print(f"ERROR no hand-off '{key}' in the ledger ({ledger.path}); register it with `handoffs adopt`",
-              file=out, flush=True)
+        msg = f"no hand-off '{key}' in the ledger ({ledger.path}); register it with `handoffs adopt`"
+        print(f"ERROR {msg}", file=out, flush=True)
+        if record is not None:
+            record["error"] = {"code": "not_found", "message": msg}
         return 1
+    attempt = entry["attempt"]
+    code = _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg, out, clock)
+    if record is not None:
+        record.update(final(ledger.entry(attempt) or entry, code))
+    return code
+
+
+def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg, out, clock):
     attempt = entry["attempt"]
     print_blocked = blocked == "print" or (blocked == "auto" and not plugin_enabled(herdr))
     if heartbeat:

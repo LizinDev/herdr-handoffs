@@ -2,6 +2,7 @@
 //! Runs the per-attempt observer in this process and prints the actionable transitions the ledger records for the
 //! attempt, whoever recorded them. Event-driven over the socket when there is one, polling otherwise; ACK only from
 //! the transcript; bounded. Exit codes: 0 completed, 1 gone/closed or error, 2 another actionable result, 3 timeout.
+//! With a record (`watch --json`), run() fills it with the final result (final_record) or with an "error".
 use crate::assess::{self, ACTIONABLE};
 use crate::error::Result;
 use crate::herdr::{Herdr, Next, Subscription};
@@ -109,24 +110,59 @@ pub struct Opts {
     pub heartbeat: Option<f64>,
     pub poll: f64,
     pub timeout: Option<f64>,
+    /// print the lines on stderr (`watch --json`: stdout carries only the final JSON object)
+    pub to_stderr: bool,
 }
 
-pub fn run(key: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
-    let mut cfg = paths::config();
-    let out = std::io::stdout();
+/// The `watch --json` result: how the watch ended (`outcome`, one per exit code; 1 is "gone" or "closed") and the
+/// hand-off as the ledger has it then (watch.final in the Python package).
+pub fn final_record(entry: &Value, code: i32) -> Value {
+    let closed = truthy(g(entry, "closed")) && g(entry, "phase").as_str() != Some("gone");
+    let outcome = match code {
+        0 => "completed",
+        1 if closed => "closed",
+        1 => "gone",
+        3 => "timeout",
+        _ => "actionable",
+    };
+    let detail = if truthy(g(entry, "detail")) { g(entry, "detail").clone() } else { Value::Null };
+    json!({"attempt": g(entry, "attempt"), "name": g(entry, "name"), "outcome": outcome, "phase": g(entry, "phase"),
+           "ack_state": g(entry, "ack_state"), "detail": detail, "timed_out": code == 3})
+}
+
+pub fn run(key: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger, record: Option<&mut Value>) -> Result<i32> {
     let say = |s: String| {
-        let mut l = out.lock();
-        let _ = writeln!(l, "{s}");
-        let _ = l.flush();
+        if o.to_stderr {
+            let mut l = std::io::stderr().lock();
+            let _ = writeln!(l, "{s}");
+            let _ = l.flush();
+        } else {
+            let mut l = std::io::stdout().lock();
+            let _ = writeln!(l, "{s}");
+            let _ = l.flush();
+        }
     };
     let Some(entry) = ledger.find(key) else {
-        say(format!(
-            "ERROR no hand-off '{key}' in the ledger ({}); register it with `handoffs adopt`",
-            ledger.path.display()
-        ));
+        let msg =
+            format!("no hand-off '{key}' in the ledger ({}); register it with `handoffs adopt`", ledger.path.display());
+        say(format!("ERROR {msg}"));
+        if let Some(r) = record {
+            *r = json!({"error": {"code": "not_found", "message": msg}});
+        }
         return Ok(1);
     };
     let attempt = pystr(g(&entry, "attempt"));
+    let code = follow(&entry, &attempt, o, herdr, ledger, &say)?;
+    if let Some(r) = record {
+        *r = final_record(&ledger.entry(&attempt).unwrap_or_else(|| entry.clone()), code);
+    }
+    Ok(code)
+}
+
+fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger, say: &dyn Fn(String)) -> Result<i32> {
+    let entry = entry.clone();
+    let attempt = attempt.to_string();
+    let mut cfg = paths::config();
     let print_blocked = o.blocked == "print" || (o.blocked == "auto" && !plugin_enabled(herdr));
     if let Some(h) = o.heartbeat.filter(|h| *h != 0.0) {
         cfg["tick_s"] = json!(h);

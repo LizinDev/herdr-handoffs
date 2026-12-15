@@ -11,7 +11,8 @@ This page is the exact reference for what the plugin writes and publishes. `<plu
 | Config | `${XDG_CONFIG_HOME:-~/.config}/herdr/plugins/config/<plugin-id>/` | `HANDOFFS_CONFIG_DIR`, else `HERDR_PLUGIN_CONFIG_DIR` |
 
 `herdr plugin config-dir <plugin-id>` prints the config directory. The state directory is created with mode
-`0700` and every file in it with mode `0600`.
+`0700` and the files the plugin writes in it with mode `0600`. The empty `view-on` marker is the exception: it gets
+the default mode of your umask.
 
 ## Files in the state directory
 
@@ -126,10 +127,10 @@ These formats are internal to each agent and undocumented, so every field is opt
 | `status` | string | Herdr's live status, or `not listed` when Herdr no longer lists the pane. |
 | `detail` | string | Short evidence text for the phase. |
 | `age` | string | Time since the last phase change, such as `26.7h`. Empty for untracked agents. |
-| `provider_usage` | object or null | The usage from the transcript (fields as in `usage --json`). |
+| `provider_usage` | object or null | The usage record cached in the ledger when the hand-off completed (`source`, `model`, `output_tokens`, `input_tokens`, `peak_context`, `wall_s`). `null` before that and for untracked agents. |
 | `state`, `reason` | string | Canonical display state and reason (below). |
 | `section` | int | `0` ATTENTION, `1` WORKING, `2` READY / FINISHED. |
-| `session` | string or null | First 8 characters of the bound agent session. |
+| `session` | string | First 8 characters of the agent session: Herdr's live one, else the one the ledger bound. `""` when there is none. |
 | `action` | string or null | Current action word from the agent hooks. |
 | `children` | list | Subagents: `id`, `type`, `state` (`running`, `done`, `unknown`), `age` (seconds), `action`. |
 | `ack`, `report`, `ack_state` | string or null | From the ledger: expected ACK line, report path, and `absent`/`unknown` for `no_ack`. |
@@ -144,8 +145,8 @@ When the agent is live, `usage --json` prints what the transcript reader returns
 | `file` | string | The transcript file. |
 | `parser` | string | Version tag of the transcript reader. |
 | `model` | string or null | Model. For Codex, the model and the reasoning effort. |
-| `replies` | int or null | Number of assistant replies (Claude Code). |
-| `output_tokens`, `input_tokens` | int | Session totals. For Claude Code, `input_tokens` includes cache reads and writes. |
+| `replies` | int or null | Number of assistant replies (Claude Code, Antigravity CLI). |
+| `output_tokens`, `input_tokens` | int | Session totals. For Claude Code, `input_tokens` includes cache reads and writes. For Antigravity CLI, it includes cache reads. |
 | `cached_input_tokens`, `context_window` | int or null | Codex only. |
 | `peak_context` | int or null | Largest context of one reply (Claude Code, Antigravity CLI). |
 | `started`, `ended` | string or null | ISO 8601 times of the first and last record. |
@@ -168,7 +169,7 @@ text never go into a token.
 | `$ho_phase` | `completed` | hand-offs |
 | `$ho_usage` | `41.2k out · 23 min · peak 162k` | hand-offs |
 | `$ho_limit` | `5h 53% · 7d 69%` | Codex hand-offs |
-| `$ho_state` | `done` | hand-offs, and every agent with `agent_marks` |
+| `$ho_state` | `done` | hand-offs |
 | `$ho_reason` | `no ACK` | hand-offs |
 | `$ho_icon` | `✓` | hand-offs, and every agent with `agent_marks` |
 | `$ho_lead` | `● claude` (icon and name in one token) | hand-offs, and every agent with `agent_marks` |
@@ -199,9 +200,9 @@ them.
 | `failed` | gone | `x` | `✕` |
 | `unknown` | Herdr has no status, or the agent is not running after a restart | `-` | `·` |
 
-The `nerd` set uses Nerd Font icons (`nf-fa-*`). `$ho_reason` is one of a fixed list, such as `not prompted`,
-`startup`, `prompt`, `usage limit`, `no ACK`, `no report`, `ACK ✓`, `gone`, `closed`, `turn done`, `launching` and
-`not running`.
+The `nerd` set uses Nerd Font icons (`nf-fa-*`). `$ho_reason` is one of `not prompted`, `startup`, `prompt`,
+`usage limit`, `no ACK`, `ACK unknown`, `no report`, `ACK ✓`, `gone` and `closed`, or empty while working. The board
+and `status --json` (`reason`) also use `turn done`, `launching` and `not running` for live agents.
 
 ## Environment variables
 
@@ -211,6 +212,10 @@ The `nerd` set uses Nerd Font icons (`nf-fa-*`). `$ho_reason` is one of a fixed 
 | `HERDR_SOCKET_PATH` | Herdr's socket, for events and fast reads. Set inside Herdr panes. |
 | `HERDR_WORKSPACE_ID` | Default workspace for `start`. Set inside Herdr panes. |
 | `HERDR_PANE_ID` | The pane of `agent-hook` and `statusline`. Set inside Herdr panes. |
+| `HERDR_ENV` | Must be `1` (set inside Herdr panes), or `agent-hook` ignores the payload. |
+| `HERDR_TAB_ID` | The tab of `agent-hook`'s pane. Set inside Herdr panes. |
+| `HERDR_PLUGIN_EVENT_JSON` | The event that `hook` handles. Set by Herdr for event hooks. |
+| `HERDR_PLUGIN_CONTEXT_JSON` | The focused workspace and pane, for the popups (`start-popup` reads the workspace and the focused pane's directory). Set by Herdr for plugin panes. |
 | `HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_CONFIG_DIR` | Set by Herdr for plugin commands. |
 | `HANDOFFS_STATE_DIR`, `HANDOFFS_CONFIG_DIR` | Override both directories (tests). |
 | `XDG_STATE_HOME`, `XDG_CONFIG_HOME` | Base of the default directories. |

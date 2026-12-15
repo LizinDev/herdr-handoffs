@@ -30,7 +30,9 @@ CFG = {"idle_grace_s": 1, "settle_s": 1, "stable_s": 0, "report_grace_s": 1, "fo
        "herdr_recheck_s": 1, "observer_max_s": 20, "observer_spawn": False, "notify": True}
 
 
-class Control(unittest.TestCase):
+class ControlBase(unittest.TestCase):
+    """The plumbing (temp HOME, fake Herdr, CLI runner); no tests of its own, so other modules can build on it."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="handoffs-ctl-"))
         self.state = self.tmp / "fake-herdr.json"
@@ -134,6 +136,8 @@ class Control(unittest.TestCase):
         self.h("refresh")
         self.assertEqual(self.phase(), "completed")
 
+
+class Control(ControlBase):
     # ---- IR-06 ------------------------------------------------------------------------------------------------------
 
     def test_c01_prompt_contains_the_ack_but_no_reply(self):

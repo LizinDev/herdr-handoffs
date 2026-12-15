@@ -85,8 +85,11 @@ $H close --yes                                       # close completed tabs the 
 | `close` | Close finished tabs the plugin created. |
 | `import-v0` | Copy hand-offs from an old v0 ledger. |
 
-Every option, output format and exit code is in [docs/commands.md](docs/commands.md). The ledger, the JSON
-outputs, the sidebar tokens and the display states are in [docs/reference.md](docs/reference.md).
+`handoffs --help` and `handoffs <command> --help` list the commands and options in both builds. For agents,
+`start`, `watch` and `prompt` take `--json` and print one JSON object with the result
+([JSON output](docs/commands.md#json-output)). Every option, output format and exit code is in
+[docs/commands.md](docs/commands.md). The ledger, the JSON outputs, the sidebar tokens and the display states are
+in [docs/reference.md](docs/reference.md).
 
 ### Herdr actions
 
@@ -131,13 +134,15 @@ HANDOFFS_BIN="$PWD/rust/target/release/handoffs" python3 -I -B -m unittest disco
 cargo test --release --manifest-path rust/Cargo.toml       # unit tests of the native helpers
 ```
 
-The Python suite has about 300 tests and takes one to two minutes. It needs no live Herdr: every test runs with
+The Python suite has about 320 tests and takes one to two minutes. It needs no live Herdr: every test runs with
 temporary `XDG_*` directories and a fake Herdr (an in-process runner, `tests/fake_herdr_cli.py` as
 `HERDR_BIN_PATH`, or a fake Unix socket). Tests that need the native binary use `HANDOFFS_BIN`, or
 `rust/target/release/handoffs` when it is unset, and are skipped when neither exists. Give `HANDOFFS_BIN` as an
 absolute path.
 
 - `tests/test_controls.py` drives the CLI as a black box (against the binary when `HANDOFFS_BIN` is set).
+- `tests/test_agent_json.py` runs `--help`, `start --json`, `watch --json` and `prompt --json` on both builds,
+  compares their output, and checks that `rust/src/help.rs` matches `tools/gen_help.py`.
 - `tests/test_native_parity.py` compares Python and Rust on transcripts, briefs, randomized decisions, tokens,
   board rendering and a ledger written by both.
 - `tests/test_boundaries.py` and `tests/test_native_boundaries.py` hold the limits: no keys or text into panes, no
@@ -147,7 +152,7 @@ absolute path.
   local `multiagent` skill and is skipped when that script is not installed.
 
 When you change code, change `handoffs/` and `rust/src/` together and run the full suite with the native build
-present.
+present. After changing a command or option in `handoffs/cli.py`, run `python3 tools/gen_help.py`.
 
 ### Layout
 
@@ -166,6 +171,7 @@ handoffs/                the Python package (standard library only)
 rust/src/                the native build, one module per Python module
 tests/                   unit, black-box, parity and boundary tests with fakes and fixtures
 tools/gen_widths.py      regenerates the terminal cell-width tables of both builds
+tools/gen_help.py        regenerates rust/src/help.rs (the native --help texts) from the Python parser
 ```
 
 ## Troubleshooting

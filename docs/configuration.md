@@ -50,7 +50,7 @@ These need the agent hooks (`bin/install-agent-hooks`, see [commands.md](command
 
 | Key | Default | Meaning |
 |---|---|---|
-| `notify` | `true` | Show a Herdr notification when a hand-off reaches an actionable phase: blocked at startup, needs you, usage limit, no ACK, no report, completed or gone. Only the process that records the phase change notifies, so you get one notification per change. |
+| `notify` | `true` | Show a Herdr notification when a hand-off reaches an actionable phase: needs you, usage limit, no ACK, no report, completed or gone. Only the process that records the phase change notifies, so you get one notification per change. |
 | `sound` | `{"needs_user": "none", "completed": "none", "no_ack": "request", "limited": "request", "no_report": "request", "gone": "none"}` | Herdr notification sound per phase. A partial map is merged with the default. |
 | `notify_audit` | `false` | Log every Herdr pane event, every plugin notification and every Claude Code `Notification` hook to `notify-audit.jsonl` in the state directory, for `bin/notify-report`. No message text is logged. |
 

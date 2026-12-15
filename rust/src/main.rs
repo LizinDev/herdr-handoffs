@@ -1,19 +1,21 @@
 //! handoffs: watched hand-offs between agents in Herdr — the native build of the `agent.handoffs` plugin.
 //!
 //! For the parent session (Claude in your own tab):
-//!   handoffs start --brief B.md --kind codex [--name N] [--cwd DIR] [--attempt ID] [--report R] [--dry-run] [-- ARGS]
+//!   handoffs start --brief B.md --kind codex [--name N] [--cwd DIR] [--attempt ID] [--report R] [--dry-run] [--json]
+//!                  [-- ARGS]
 //!   handoffs adopt <agent> --attempt ID [--report R] [--brief B] [--since ISO]   register a pane you prompted
-//!   handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip] [--timeout S]
+//!   handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip] [--timeout S] [--json]
 //!   handoffs status [--json]                                          the board as text, one line per hand-off
 //!   handoffs reply <attempt|name|pane>                                exact last reply (transcript first)
 //!   handoffs usage <attempt|name|pane> [--json]                       tokens, time, model, Codex limits
-//!   handoffs prompt <attempt>                                         stored prompt after a startup block (once)
+//!   handoffs prompt <attempt> [--json]                                stored prompt after a startup block (once)
 //!   handoffs close [--yes]                                            close completed tabs this plugin created
 //!   handoffs import-v0 [--dry-run] [--from PATH]                      copy a v0 ledger into v1 (v0 left as is)
 //! For Herdr (manifest): hook, startup, refresh, jump, view, board, reply-popup, close-popup, start-popup,
 //! tabbar; `observe <attempt>` is the detached observer the hook starts.
 //! For Claude Code and Codex hooks (bin/install-agent-hooks): `agent-hook` reads one hook payload on stdin.
 //!
+//! `handoffs --help` and `handoffs <command> --help` print the texts of help.rs (generated from the Python parser).
 //! Same ledger, files, contracts and exit codes as the Python package in handoffs/ (both can run on one ledger).
 mod actions;
 mod assess;
@@ -23,6 +25,7 @@ mod brief;
 mod debug;
 mod display;
 mod error;
+mod help;
 mod herdr;
 mod hook;
 mod ledger;
@@ -90,6 +93,8 @@ pub(crate) struct Args {
     opts: std::collections::HashMap<String, String>,
     flags: std::collections::HashSet<String>,
     rest: Vec<String>,
+    /// `--help` or `-h` was given: print the help of `cmd` (the top-level help when `cmd` is empty) and exit 0
+    help: bool,
 }
 
 impl Args {
@@ -102,8 +107,20 @@ impl Args {
 }
 
 fn usage_error(msg: &str) -> i32 {
-    eprintln!("usage: handoffs <command> [options]  (see the module docs)\nhandoffs: error: {msg}");
+    eprintln!("usage: handoffs <command> [options]  (handoffs --help lists the commands)\nhandoffs: error: {msg}");
     2
+}
+
+/// The commands that take --json (it may also come before the command: `handoffs --json prompt A`).
+const JSON_CMDS: [&str; 6] = ["start", "watch", "status", "reply", "usage", "prompt"];
+
+/// The JSON envelope of the newer --json outputs (start, watch, prompt): one object on stdout.
+fn ok_envelope(result: Value) -> Value {
+    json!({"schema": 1, "ok": true, "result": result})
+}
+
+fn error_envelope(code: &str, message: &str) -> Value {
+    json!({"schema": 1, "ok": false, "error": {"code": code, "message": message}})
 }
 
 /// (positional names, options taking a value, flags, takes a remainder)
@@ -114,11 +131,11 @@ fn spec(cmd: &str) -> Option<CommandSpec> {
         "start" => (
             &[],
             &["--brief", "--kind", "--name", "--cwd", "--attempt", "--report", "--prompt", "--workspace"],
-            &["--dry-run"],
+            &["--dry-run", "--json"],
             true,
         ),
         "adopt" => (&["target"], &["--attempt", "--report", "--brief", "--since"], &[], false),
-        "watch" => (&["key"], &["--exit-on", "--blocked", "--timeout", "--heartbeat", "--poll"], &[], false),
+        "watch" => (&["key"], &["--exit-on", "--blocked", "--timeout", "--heartbeat", "--poll"], &["--json"], false),
         "status" => (&[], &[], &["--json"], false),
         "reply" | "usage" | "prompt" => (&["key"], &[], &["--json"], false),
         "close" => (&[], &[], &["--yes"], false),
@@ -133,16 +150,37 @@ fn spec(cmd: &str) -> Option<CommandSpec> {
 }
 
 pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
+    let hoisted: Vec<String>;
+    let argv = if argv.len() >= 2 && argv[0] == "--json" && JSON_CMDS.contains(&argv[1].as_str()) {
+        hoisted = [argv[1].clone(), argv[0].clone()].into_iter().chain(argv[2..].iter().cloned()).collect();
+        &hoisted[..]
+    } else {
+        argv
+    };
+    let new = |cmd: &str, help: bool| Args {
+        cmd: cmd.to_string(),
+        pos: vec![],
+        opts: Default::default(),
+        flags: Default::default(),
+        rest: vec![],
+        help,
+    };
     let Some(cmd) = argv.first() else { return Err("the following arguments are required: cmd".into()) };
+    if cmd == "-h" || cmd == "--help" {
+        return Ok(new("", true));
+    }
     let Some((pos_names, valued, flags, remainder)) = spec(cmd) else {
         return Err(format!("argument cmd: invalid choice: {}", util::pyrepr_str(cmd)));
     };
-    let mut a =
-        Args { cmd: cmd.clone(), pos: vec![], opts: Default::default(), flags: Default::default(), rest: vec![] };
+    let mut a = new(cmd, false);
     let mut i = 1;
     let required_pos = pos_names.iter().filter(|p| !p.ends_with('?')).count();
     while i < argv.len() {
         let t = &argv[i];
+        if t == "-h" || t == "--help" {
+            // like argparse: the help wins over everything before it, but not inside the agent's own arguments
+            return Ok(new(cmd, true));
+        }
         if remainder && a.pos.len() >= required_pos && (t == "--" || !t.starts_with("--")) {
             a.rest = argv[i..].to_vec();
             break;
@@ -212,6 +250,11 @@ fn main() {
         Ok(a) => a,
         Err(e) => std::process::exit(usage_error(&e)),
     };
+    if args.help {
+        // before any state, Herdr or ledger access
+        print!("{}", help::command(&args.cmd).unwrap_or(help::TOP));
+        std::process::exit(0);
+    }
     if args.cmd == "hook" {
         std::process::exit(hook::main());
     }
@@ -232,6 +275,14 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("handoffs {}: {e}", args.cmd);
+            if ["start", "watch", "prompt"].contains(&args.cmd.as_str()) && args.flag("--json") {
+                let code = match e {
+                    Error::Action(_) => "action_failed",
+                    Error::Herdr { .. } => "herdr_failed",
+                    Error::Ledger(_) => "ledger_failed",
+                };
+                println!("{}", dumps(&error_envelope(code, &e.to_string())));
+            }
             1
         }
     };
@@ -262,11 +313,25 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
             };
             let plan = actions::plan_start(&sa, Some(ledger), &live)?;
             if a.flag("--dry-run") {
-                println!("{}", dumps_indent(&plan, 1));
+                if a.flag("--json") {
+                    println!("{}", dumps(&ok_envelope(json!({"dry_run": true, "plan": plan}))));
+                } else {
+                    println!("{}", dumps_indent(&plan, 1));
+                }
                 return Ok(0);
             }
             let r = actions::start(&plan, herdr, ledger)?;
             let prompted = truthy(&r["prompted"]);
+            if a.flag("--json") {
+                let note = if truthy(&r["note"]) { r["note"].clone() } else { Value::Null };
+                println!(
+                    "{}",
+                    dumps(&ok_envelope(json!({"dry_run": false, "attempt": r["attempt"], "name": r["name"],
+                        "tab": r["tab"], "pane": r["pane"], "prompted": prompted, "note": note,
+                        "watch": format!("handoffs watch {}", pystr(&r["attempt"]))})))
+                );
+                return Ok(if prompted { 0 } else { 2 });
+            }
             let note = if truthy(&r["note"]) { format!(" — {}", pystr(&r["note"])) } else { String::new() };
             println!(
                 "{} {} {} tab {} pane {}{note}\nwatch: handoffs watch {}",
@@ -292,18 +357,28 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
             println!("ADOPTED {who} {} (the plugin will not close this tab)", pystr(&r["attempt"]));
             Ok(0)
         }
-        "watch" => watch::run(
-            &a.pos[0],
-            &watch::Opts {
+        "watch" => {
+            let json_out = a.flag("--json");
+            let o = watch::Opts {
                 exit_on: a.opt("--exit-on").unwrap_or("done").into(),
                 blocked: a.opt("--blocked").unwrap_or("auto").into(),
                 heartbeat: fnum(a, "--heartbeat"),
                 poll: fnum(a, "--poll").unwrap_or(10.0),
                 timeout: fnum(a, "--timeout"),
-            },
-            herdr,
-            ledger,
-        ),
+                to_stderr: json_out,
+            };
+            if !json_out {
+                return watch::run(&a.pos[0], &o, herdr, ledger, None);
+            }
+            let mut rec = Value::Null;
+            let code = watch::run(&a.pos[0], &o, herdr, ledger, Some(&mut rec))?;
+            let doc = match rec.get("error") {
+                Some(err) => error_envelope(&pystr(g(err, "code")), &pystr(g(err, "message"))),
+                None => ok_envelope(rec),
+            };
+            println!("{}", dumps(&doc));
+            Ok(code)
+        }
         "status" => {
             if a.flag("--json") {
                 let ag = herdr.agents()?;
@@ -364,7 +439,10 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
         }
         "prompt" => {
             let (sent, reason) = actions::prompt_pending(&a.pos[0], herdr, ledger)?;
-            if sent {
+            if a.flag("--json") {
+                let why = if reason.is_empty() { Value::Null } else { json!(reason) };
+                println!("{}", dumps(&ok_envelope(json!({"attempt": a.pos[0], "sent": sent, "reason": why}))));
+            } else if sent {
                 println!("PROMPTED {}", a.pos[0]);
             } else {
                 println!("NOT SENT {}: {reason}", a.pos[0]);

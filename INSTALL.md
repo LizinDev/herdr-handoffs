@@ -228,7 +228,7 @@ REPO/bin/handoffs-run watch SMOKE-20261202.a1 --exit-on done --timeout 600
 ```
 
 If the new Claude tab stops at the folder-trust dialog, the user answers it, then run
-`REPO/bin/handoffs-run prompt SMOKE-20261202.a1`. `watch` should end with `completed`. Close the tab with
+`REPO/bin/handoffs-run prompt SMOKE-20261202.a1`. `watch` should end with a `COMPLETED` line. Close the tab with
 `REPO/bin/handoffs-run close --yes` and delete `~/handoffs/test`.
 
 ## Uninstall

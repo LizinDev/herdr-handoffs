@@ -12,8 +12,31 @@ Below, `handoffs` means `<repo>/bin/handoffs-run`. Commands that talk to Herdr n
 a Herdr pane the plugin finds it through `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH`. Outside Herdr it runs `herdr`
 from your `PATH`.
 
-The native build has no `--help`. `bin/handoffs --help` and `bin/handoffs <command> --help` print the Python
-build's option list.
+`handoffs --help` lists the commands and exit codes, and `handoffs <command> --help` lists a command's options.
+Both builds print help without reading the ledger or calling Herdr. The native build's help text is generated from
+the Python parser (`tools/gen_help.py`), so both builds list the same options.
+
+## JSON output
+
+`start`, `watch` and `prompt` take `--json` and then print exactly one JSON object on stdout, on one line, also when
+the command fails. `--json` may come before or after the command (`handoffs --json prompt A` is
+`handoffs prompt A --json`). The object is an envelope:
+
+```json
+{"schema": 1, "ok": true, "result": {"...": "..."}}
+{"schema": 1, "ok": false, "error": {"code": "action_failed", "message": "unknown attempt NOPE-20261107.a1"}}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | integer | Always `1` for this shape. |
+| `ok` | boolean | `true` when the command could do its job, including outcomes such as "not prompted" or "timeout". The exit code still tells them apart. |
+| `result` | object | Present when `ok` is `true`. Described under each command. |
+| `error.code` | string | `action_failed` (refused or bad input), `herdr_failed` (a Herdr call failed), `ledger_failed`, `not_found` (`watch` only: no such hand-off), `os_error` (Python build only). |
+| `error.message` | string | The same message the command prints on stderr. |
+
+A usage error (unknown option, missing argument) still exits `2` with the message on stderr and nothing on stdout.
+`status`, `reply` and `usage` keep their own JSON shapes, described below.
 
 ## Commands for you and your agents
 
@@ -36,7 +59,7 @@ pane ID (`w1:p3`).
 
 ```
 handoffs start --brief FILE [--kind codex|claude|agy] [--name NAME] [--cwd DIR] [--attempt ID]
-               [--report FILE] [--prompt TEXT] [--workspace ID] [--dry-run] [-- AGENT-ARGS...]
+               [--report FILE] [--prompt TEXT] [--workspace ID] [--dry-run] [--json] [-- AGENT-ARGS...]
 ```
 
 Reads the brief, creates a tab in the workspace, starts the agent there, waits until it is ready, sends one line
@@ -54,6 +77,7 @@ with `ACK <attempt ID>`.
 | `--prompt` | the one-line prompt | Replace the prompt text. |
 | `--workspace` | `$HERDR_WORKSPACE_ID` | Herdr workspace for the new tab. Required outside Herdr. |
 | `--dry-run` | off | Print the plan as JSON and change nothing. |
+| `--json` | off | Print one JSON object (see below) instead of the text lines. |
 | `-- AGENT-ARGS` | none | Passed to the agent, for example `-- --sandbox workspace-write`. |
 
 Output on success:
@@ -88,7 +112,26 @@ the tab, then run [`prompt`](#prompt).
 }
 ```
 
-Exit codes: `0` prompted (or a dry run), `2` started but not prompted, `1` error (message on stderr).
+With `--json`, `start` prints the receipt as a [JSON envelope](#json-output). Example from a test run:
+
+```json
+{"schema": 1, "ok": true, "result": {"dry_run": false, "attempt": "CTL-20261107.a1", "name": "claude-ctl-a1", "tab": "w1:t5", "pane": "w1:p5", "prompted": false, "note": "blocked at startup (trust dialog?): answer it in its tab, then `handoffs prompt CTL-20261107.a1`", "watch": "handoffs watch CTL-20261107.a1"}}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dry_run` | boolean | `false` for a real start. |
+| `attempt`, `name` | string | The attempt ID and the Herdr agent name. |
+| `tab`, `pane` | string | The tab and pane the plugin created. |
+| `prompted` | boolean | `true` when the prompt was sent. |
+| `note` | string or null | Why the prompt was not sent, or why the agent did not start. `null` when prompted. |
+| `watch` | string | The command that follows this hand-off. |
+
+`--dry-run --json` prints `{"schema": 1, "ok": true, "result": {"dry_run": true, "plan": {...}}}` with the plan
+shown above.
+
+Exit codes: `0` prompted (or a dry run), `2` started but not prompted, `1` error (message on stderr; with `--json`
+also an error envelope on stdout).
 
 ### adopt
 
@@ -107,7 +150,7 @@ Output: `ADOPTED <name> <attempt> (the plugin will not close this tab)`.
 
 ```
 handoffs watch <attempt|name> [--exit-on done|actionable] [--blocked auto|print|skip]
-               [--timeout SECONDS] [--heartbeat SECONDS] [--poll SECONDS]
+               [--timeout SECONDS] [--heartbeat SECONDS] [--poll SECONDS] [--json]
 ```
 
 Runs the hand-off's observer in this process. It wakes on Herdr events for the hand-off's pane and, between
@@ -121,9 +164,12 @@ nothing for ordinary status changes. Run it as a background command so the deleg
 | `--timeout` | none | Give up after this many seconds and print `TIMEOUT`. |
 | `--heartbeat` | `tick_s` (2) | Seconds between file checks. |
 | `--poll` | `10` | Seconds between Herdr reads when there is no Herdr socket. |
+| `--json` | off | Print the lines on stderr and, at the end, one JSON object with the final result on stdout. |
 
 Each line has the form `HH:MM:SS <TAG> <agent name> <attempt>`, then a space, an em dash (U+2014), a space and
-a detail. A `completed` line shows the ACK, the report path and the token summary. Tags:
+a detail. A `COMPLETED` line shows the ACK, the report path and the token summary. `NEEDS_USER` and
+`STARTUP_BLOCKED` lines end with `(tab <tab>)`. The `TIMEOUT` line has no time and no detail:
+`TIMEOUT <agent name> <attempt> still <phase>`. Tags:
 
 | Tag | Meaning |
 |---|---|
@@ -141,7 +187,25 @@ After `NO_ACK` or `NO_REPORT`, `watch` keeps following the files for `followup_s
 reply or report still turns the hand-off into `completed`.
 
 Exit codes: `0` completed, `1` gone, closed, not in the ledger or error, `2` another actionable result (limited,
-no ACK, no report, or any line with `--exit-on actionable`), `3` timeout.
+no ACK, no report, or any other printed line with `--exit-on actionable`), `3` timeout.
+
+With `--json`, the lines go to stderr and stdout gets one [JSON envelope](#json-output) when `watch` ends. Example
+from a test run with `--timeout 1`:
+
+```json
+{"schema": 1, "ok": true, "result": {"attempt": "CTL-20261107.a1", "name": "claude-ctl-a1", "outcome": "timeout", "phase": "no_ack", "ack_state": "unknown", "detail": "ACK unknown: no readable transcript (the screen is never ACK evidence)", "timed_out": true}}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `attempt`, `name` | string | The hand-off (`name` may be `null` for an adopted pane without a name). |
+| `outcome` | string | How `watch` ended, one value per exit code: `completed` (0), `gone` or `closed` (1), `actionable` (2), `timeout` (3). |
+| `phase` | string | The hand-off's phase in the ledger at the end (see [reference.md](reference.md)). |
+| `ack_state` | string or null | `absent` or `unknown` after a `no_ack`, else `null`. |
+| `detail` | string or null | The detail of the last phase change, or `null`. |
+| `timed_out` | boolean | `true` when `--timeout` ended it. |
+
+A hand-off that is not in the ledger gives exit `1` and an error envelope with `error.code` `not_found`.
 
 ### status
 
@@ -182,10 +246,10 @@ When the transcript has no reply, it prints the pane's recent screen text instea
 handoffs usage <attempt|name|pane> [--json]
 ```
 
-Reads the transcript and prints one line, for example:
+Reads the transcript and prints one line that starts with the agent kind, for example:
 
 ```
-gpt-6.2-astra medium · 23.4k out · 12 min · input 5,133,530
+codex gpt-6.2-astra medium · 23.4k out · 12 min · input 5,133,530
 ```
 
 For Codex the line ends with the 5-hour and 7-day limits. When the agent is gone, the last usage stored in the
@@ -195,13 +259,27 @@ ledger is shown. `--json` prints the usage object (fields in
 ### prompt
 
 ```
-handoffs prompt <attempt>
+handoffs prompt <attempt> [--json]
 ```
 
-Sends the stored prompt to a hand-off that `start` recorded as `startup_blocked`. It sends only when the live pane,
-tab, workspace and agent name still match the record and the agent is idle. A second call sends nothing. Output is
-`PROMPTED <attempt>` or `NOT SENT <attempt>: <reason>`, with exit code `0` in both cases. `--json` is accepted and
-has no effect.
+Sends the stored prompt to a hand-off that `start` recorded as `startup_blocked`. `<attempt>` must be the exact
+attempt ID (names and panes are not accepted). It sends only when the live pane, tab, workspace and agent name still
+match the record and the agent is `idle` or `done`.
+
+| Result | Output | Exit code |
+|---|---|---|
+| Sent | `PROMPTED <attempt>` | `0` |
+| Already sent, or the hand-off changed while checking | `NOT SENT <attempt>: <reason>` | `0` |
+| Refused (unknown attempt, adopted pane, not `startup_blocked`, agent not ready, identity changed, no stored prompt) | `handoffs prompt: <reason>` on stderr | `1` |
+
+With `--json` it prints a [JSON envelope](#json-output) instead. Example from a test run, for a second call:
+
+```json
+{"schema": 1, "ok": true, "result": {"attempt": "CTL-20261107.a1", "sent": false, "reason": "CTL-20261107.a1 was already prompted at 2026-12-15T00:25:37.575-03:00"}}
+```
+
+`result` has `attempt` (string), `sent` (boolean) and `reason` (string, or `null` when sent). A refusal gives an
+error envelope with `error.code` `action_failed` and exit `1`.
 
 ### close
 
@@ -223,6 +301,14 @@ handoffs import-v0 [--dry-run] [--from PATH]
 Copies hand-offs from a v0 ledger (`ledger.jsonl` in the state directory, or `--from PATH`) into the v1 ledger and
 prints a JSON summary. The v0 file is only read. Attempts already in v1 are skipped, so running it twice adds
 nothing.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `attempts` | array of strings | Attempt IDs copied (or that would be copied with `--dry-run`), sorted. |
+| `records` | integer | v1 records written (or that would be written). |
+| `unreadable_v0_lines` | integer | v0 lines that were not valid JSON records. |
+| `v0_path` | string | The v0 file read. |
+| `dry_run` | boolean | `true` with `--dry-run`. |
 
 ## Commands Herdr and the agents run
 
@@ -257,7 +343,7 @@ When Herdr does not answer within one second, the part after the context and lim
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | A Herdr, ledger or input error. The message goes to stderr as `handoffs <command>: <error>`. |
+| `1` | A Herdr, ledger or input error. The message goes to stderr as `handoffs <command>: <error>`. With `--json`, `start`, `watch` and `prompt` also print an error envelope on stdout. |
 | `2` | Bad arguments (usage error), or the command-specific meaning above (`start`, `watch`). |
 | `3` | `watch --timeout` passed. |
 
@@ -300,4 +386,16 @@ python3 bin/notify-report [--since TIME] [--json] [--file PATH]...
 Reads the notification audit log (config `notify_audit`) and prints, per agent kind and change (`needs you`,
 `turn done`, `exit`), how many changes Herdr reported and which of them also got a plugin notification, a native
 Claude Code notification, both or neither. Notifications with no matching Herdr change are listed separately.
-`--since` counts only changes from an ISO 8601 time on (earlier records are still read, so a notification is never credited to the wrong change). `--file` reads other log files (repeatable). It only reads.
+`--since` counts only changes from an ISO 8601 time on (earlier records are still read, so a notification is never
+credited to the wrong change). `--file` reads other log files (repeatable; default: `notify-audit.jsonl.1` and
+`notify-audit.jsonl` in the state directory). It only reads. Exit codes: `0` success, `2` when `--since` is not an
+ISO 8601 time.
+
+`--json` prints one object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `matrix` | object | `{<agent kind>: {<change>: {"herdr", "plugin", "native", "both", "herdr only", "repeats"}}}`, each an integer count. |
+| `unmatched` | array | Notifications with no matching Herdr change: `{"src", "pane", "kind", "what", "t"}`. |
+| `alerts` | object | How many changes had 1, 2 or 3 sources (Herdr, plugin, native), keyed `"1"`, `"2"`, `"3"`. |
+| `records` | integer | Audit records counted (from `--since` on). |

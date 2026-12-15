@@ -50,7 +50,10 @@ def check_plan(name, attempt, ledger, live_names):
 def plan_start(brief_path, kind, name=None, cwd=None, attempt=None, report=None, prompt=None, workspace=None,
                native_args=(), ledger=None, live_names=()):
     """Everything `start` will do, without doing it (also the --dry-run output)."""
-    info = briefs.load(brief_path)
+    try:
+        info = briefs.load(brief_path)
+    except OSError as e:   # the native build reports the same as an action error: "<path>: <reason>"
+        raise ActionError(f"{brief_path}: {e.strerror or e}") from None
     info["attempt"] = attempt or info["attempt"]
     if not info["attempt"]:
         raise ActionError(f"no attempt ID in {brief_path}: add 'Attempt ID: <ID>.a1' or pass --attempt")
