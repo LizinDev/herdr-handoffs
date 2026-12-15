@@ -142,7 +142,7 @@ pub fn run(key: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger, record: Option<&
             let _ = l.flush();
         }
     };
-    let Some(entry) = ledger.find(key) else {
+    let Some(entry) = ledger.find(key)? else {
         let msg =
             format!("no hand-off '{key}' in the ledger ({}); register it with `handoffs adopt`", ledger.path.display());
         say(format!("ERROR {msg}"));
@@ -191,21 +191,42 @@ fn follow(
     let mut snapshot: Option<Value> = None;
     let mut last_entry: Option<Value> = None;
     let timeout_s = o.timeout.filter(|t| *t != 0.0);
+    // a ledger read error stops the watch and is its error (never a false "not found" or a guessed phase)
+    let mut failed: Option<crate::error::Error> = None;
     let mut on_step = |res: &crate::observer::StepResult| -> bool {
         last_entry = res.entry.clone();
-        for r in ledger.since(&attempt, seen) {
+        let since = match ledger.since(&attempt, seen) {
+            Ok(rs) => rs,
+            Err(e) => {
+                failed = Some(e);
+                return false;
+            }
+        };
+        for r in since {
             seen = g(&r, "seq").as_i64().unwrap_or(seen);
             let ev = g(&r, "event").as_str().unwrap_or("");
             if ev != "phase" && ev != "prompted" {
                 continue;
             }
             let phase = g(&r, "phase").as_str().unwrap_or("working").to_string();
-            let mut e = ledger.entry(&attempt).unwrap_or_else(|| entry.clone());
+            let now = match ledger.entry(&attempt) {
+                Ok(now) => now,
+                Err(e) => {
+                    failed = Some(e);
+                    return false;
+                }
+            };
+            let mut e = now.unwrap_or_else(|| entry.clone());
             if !ACTIONABLE.contains(&phase.as_str()) || (phase == "needs_user" && !print_blocked) {
                 continue;
             }
-            let snap = ledger.entry_until(&attempt, g(&r, "seq").as_i64());
-            let snap = snap.unwrap_or_else(|| e.clone());
+            let snap = match ledger.entry_until(&attempt, g(&r, "seq").as_i64()) {
+                Ok(snap) => snap.unwrap_or_else(|| e.clone()),
+                Err(e) => {
+                    failed = Some(e);
+                    return false;
+                }
+            };
             e["ack_state"] = g(&r, "ack_state").clone();
             say(line(&e, &phase, g(&r, "detail")));
             let c = match phase.as_str() {
@@ -243,6 +264,9 @@ fn follow(
         };
         obs.run(wake, false, Some(max_s), Some(&mut on_step))?
     };
+    if let Some(e) = failed {
+        return Err(e);
+    }
     if let (Some(c), Some(snap)) = (code, snapshot) {
         return Ok((c, snap));
     }
@@ -290,13 +314,13 @@ mod tests {
         ];
         std::fs::write(&path, recs.iter().map(|r| r.to_string() + "\n").collect::<String>()).unwrap();
         let ledger = Ledger::at(path);
-        let snap = ledger.entry_until(a, Some(3)).unwrap();
+        let snap = ledger.entry_until(a, Some(3)).unwrap().unwrap();
         let r = final_record(&snap, 2);
         assert_eq!(
             (r["outcome"].as_str(), r["phase"].as_str(), r["detail"].as_str()),
             (Some("actionable"), Some("no_ack"), Some("Which branch?"))
         );
-        assert_eq!(ledger.entry(a).unwrap()["phase"], "completed");
+        assert_eq!(ledger.entry(a).unwrap().unwrap()["phase"], "completed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

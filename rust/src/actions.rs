@@ -60,7 +60,7 @@ pub fn check_plan(name: &str, attempt: &str, ledger: Option<&Ledger>, live: &Has
         return action(format!("attempt ID {} must match {}", pyrepr_str(attempt), ATTEMPT_PATTERN));
     }
     if let Some(l) = ledger {
-        if l.entry(attempt).is_some() {
+        if l.entry(attempt)?.is_some() {
             return action(format!("attempt {attempt} is already in the ledger: attempt IDs are never reused"));
         }
     }
@@ -220,14 +220,14 @@ pub fn start(plan: &Value, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
                 ],
             )
         })?;
-        if let Some(e) = ledger.entry(&attempt) {
+        if let Some(e) = ledger.entry(&attempt)? {
             display::show(herdr, &e, &Value::Null);
         }
         out["note"] = json!(format!("{why}: answer it in its tab, then `handoffs prompt {attempt}`"));
         return Ok(out);
     }
     send(ledger, herdr, &attempt, &pane, &prompt, with(&src, vec![("live", identity(&a))]))?;
-    if let Some(e) = ledger.entry(&attempt) {
+    if let Some(e) = ledger.entry(&attempt)? {
         display::show(herdr, &e, &Value::Null);
     }
     out["prompted"] = json!(true);
@@ -249,7 +249,7 @@ fn send(ledger: &Ledger, herdr: &Herdr, attempt: &str, pane: &str, text: &str, s
 
 /// Send the stored one-line prompt of a hand-off recorded as startup_blocked; idempotent, compare-and-set.
 pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(bool, String)> {
-    let Some(e) = ledger.entry(attempt) else { return action(format!("unknown attempt {attempt}")) };
+    let Some(e) = ledger.entry(attempt)? else { return action(format!("unknown attempt {attempt}")) };
     if truthy(g(&e, "prompted_at")) {
         return Ok((false, format!("{attempt} was already prompted at {}", pystr(g(&e, "prompted_at")))));
     }
@@ -290,7 +290,7 @@ pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(
         ));
     }
     let r = ledger.locked(|| -> Result<Option<String>> {
-        let cur = ledger.entry(attempt).unwrap_or(json!({}));
+        let cur = ledger.entry(attempt)?.unwrap_or(json!({}));
         if truthy(g(&cur, "prompted_at"))
             || truthy(g(&cur, "prompt_attempts"))
             || g(&cur, "phase").as_str() != Some("startup_blocked")
@@ -304,7 +304,7 @@ pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(
         return Ok((false, reason));
     }
     drop_prompt(attempt);
-    if let Some(e) = ledger.entry(attempt) {
+    if let Some(e) = ledger.entry(attempt)? {
         display::show(herdr, &e, &Value::Null);
     }
     Ok((true, String::new()))
@@ -323,7 +323,7 @@ pub fn adopt(
     if !valid_attempt(attempt) {
         return action(format!("attempt ID {} must match {}", pyrepr_str(attempt), ATTEMPT_PATTERN));
     }
-    if ledger.entry(attempt).is_some() {
+    if ledger.entry(attempt)?.is_some() {
         return action(format!("attempt {attempt} is already in the ledger"));
     }
     let live = herdr.lookup(target);
@@ -374,7 +374,7 @@ pub fn ranked(herdr: &Herdr, ledger: &Ledger) -> Result<Vec<(i32, Value)>> {
     let agents = herdr.agents()?;
     let live = |p: &Value| agents.iter().find(|a| g(a, "pane_id") == p && p.is_string());
     let mut out = vec![];
-    for e in ledger.open_entries() {
+    for e in ledger.open_entries()? {
         let Some(a) = live(g(&e, "pane")) else { continue };
         let st = g(a, "agent_status").as_str();
         let phase = if st == Some("blocked") { "needs_user".to_string() } else { pystr(g(&e, "phase")) };
@@ -410,9 +410,9 @@ pub fn jump(herdr: &Herdr, ledger: &Ledger) -> Result<Option<Value>> {
 }
 
 /// Close candidates: completed hand-offs whose tab this plugin created and has not closed.
-pub fn finished(ledger: &Ledger) -> Vec<Value> {
-    ledger
-        .open_entries()
+pub fn finished(ledger: &Ledger) -> Result<Vec<Value>> {
+    Ok(ledger
+        .open_entries()?
         .into_iter()
         .filter(|e| {
             truthy(g(e, "created_tab"))
@@ -420,7 +420,7 @@ pub fn finished(ledger: &Ledger) -> Vec<Value> {
                 && truthy(g(e, "tab"))
                 && g(e, "phase").as_str() == Some("completed")
         })
-        .collect()
+        .collect())
 }
 
 /// (ok, live tuple, reason): ok only when the live (workspace, tab, root pane, agent name) equals the ledger's, the
@@ -469,7 +469,7 @@ pub fn close(entries: &[Value], herdr: &Herdr, ledger: &Ledger) -> Result<Vec<Va
     for given in entries {
         let attempt = pystr(g(given, "attempt"));
         let r = ledger.locked(|| -> Result<Value> {
-            let Some(e) = ledger.entry(&attempt) else {
+            let Some(e) = ledger.entry(&attempt)? else {
                 return Ok(json!({"attempt": attempt, "result": "refused", "reason": "unknown attempt"}));
             };
             if ledger::closed(&e) {
@@ -506,7 +506,7 @@ pub fn close(entries: &[Value], herdr: &Herdr, ledger: &Ledger) -> Result<Vec<Va
 /// (source, text): the transcript's last reply, else the screen (labelled; never ACK evidence).
 pub fn reply(target: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(String, String)> {
     let lines = 120;
-    let e = ledger.find(target);
+    let e = ledger.find(target)?;
     let key = e.as_ref().map(|e| pystr(g(e, "pane"))).unwrap_or_else(|| target.to_string());
     let Some(info) = herdr.agent(&key) else { return action(format!("no live agent {}", pyrepr_str(target))) };
     let entry = e.as_ref().unwrap_or(&Value::Null);
@@ -529,7 +529,7 @@ pub fn reply(target: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(String, St
 }
 
 pub fn usage(target: &str, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
-    let e = ledger.find(target);
+    let e = ledger.find(target)?;
     let key = e.as_ref().map(|e| pystr(g(e, "pane"))).unwrap_or_else(|| target.to_string());
     let info = herdr.agent(&key);
     if info.is_none() {

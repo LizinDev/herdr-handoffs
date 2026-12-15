@@ -39,7 +39,7 @@ pub fn handle_event(
         let Some(tab) = g(data, "tab_id").as_str().filter(|t| !t.is_empty()) else { return Ok(vec![]) };
         live::forget_tab(tab);
         let mut out = vec![];
-        for e in ledger.open_entries() {
+        for e in ledger.open_entries()? {
             if g(&e, "tab").as_str() == Some(tab) && truthy(g(&e, "pane")) {
                 let ev = json!({"event": "pane_closed", "data": {"pane_id": g(&e, "pane"), "tab_id": tab}});
                 out.extend(handle_event(&ev, herdr, ledger, cfg, spawn)?);
@@ -57,7 +57,7 @@ pub fn handle_event(
     } else if kind == "pane_agent_status_changed" {
         live::settle(pane, g(data, "agent_status").as_str(), herdr, cfg);
     }
-    let entry = ledger.by_pane(pane).filter(|e| !assess::is(g(e, "phase"), &FINAL));
+    let entry = ledger.by_pane(pane)?.filter(|e| !assess::is(g(e, "phase"), &FINAL));
     let Some(entry) = entry else {
         if paths::cfg_b(cfg, "agent_marks", false)
             && matches!(kind, "pane_agent_status_changed" | "pane_agent_detected")
@@ -86,7 +86,7 @@ pub fn handle_event(
 /// Startup hook and the `refresh` action: one result per open hand-off.
 pub fn refresh_all(herdr: &Herdr, ledger: &Ledger, cfg: &Value, spawn: Spawn) -> Result<Vec<Value>> {
     let mut out = vec![];
-    for entry in ledger.open_entries() {
+    for entry in ledger.open_entries()? {
         let attempt = g(&entry, "attempt").as_str().unwrap_or("").to_string();
         if assess::is(g(&entry, "phase"), &FINAL) {
             display::show(herdr, &entry, &Value::Null);
@@ -114,7 +114,7 @@ pub fn refresh_all(herdr: &Herdr, ledger: &Ledger, cfg: &Value, spawn: Spawn) ->
     if marks || live::enabled(cfg) {
         // tokens do not survive a restart: republish them
         let tracked: Vec<Value> = ledger
-            .open_entries()
+            .open_entries()?
             .into_iter()
             .filter(|e| !assess::is(g(e, "phase"), &FINAL))
             .map(|e| g(&e, "pane").clone())

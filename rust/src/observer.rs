@@ -102,7 +102,7 @@ impl<'a> Observer<'a> {
             return Ok(entry);
         }
         self.ledger.locked(|| {
-            let e = match self.ledger.entry(&self.attempt) {
+            let e = match self.ledger.entry(&self.attempt)? {
                 None => return Ok(entry.clone()),
                 Some(e) if !due(&e) => return Ok(e),
                 Some(e) => e,
@@ -117,12 +117,12 @@ impl<'a> Observer<'a> {
                 fields.push(("agent_session", s));
             }
             self.ledger.append("status", &self.attempt, None, fields)?;
-            Ok(self.ledger.entry(&self.attempt).unwrap_or(entry.clone()))
+            Ok(self.ledger.entry(&self.attempt)?.unwrap_or(entry.clone()))
         })
     }
 
     pub fn step(&mut self, read_herdr: bool, now: Option<Ts>, source: Option<&Value>) -> Result<StepResult> {
-        let Some(mut entry) = self.ledger.entry(&self.attempt) else {
+        let Some(mut entry) = self.ledger.entry(&self.attempt)? else {
             return Ok(StepResult {
                 eval: Eval { pending: Some("unknown attempt".into()), ..Default::default() },
                 entry: None,
@@ -148,7 +148,7 @@ impl<'a> Observer<'a> {
         let facts = self.facts_for(&entry, live.as_ref())?;
         let now = now.unwrap_or_else(Ts::now);
         let (res, cur, changed) = self.ledger.locked(|| -> Result<(Eval, Value, bool)> {
-            let cur = self.ledger.entry(&self.attempt).unwrap_or(entry.clone());
+            let cur = self.ledger.entry(&self.attempt)?.unwrap_or(entry.clone());
             let res = assess::evaluate(&cur, live.as_ref(), &facts, now, &self.cfg);
             if let Some(phase) = &res.phase {
                 let mut f =
@@ -166,7 +166,7 @@ impl<'a> Observer<'a> {
                         self.ledger.append("usage", &self.attempt, None, f)?;
                     }
                 }
-                let cur = self.ledger.entry(&self.attempt).unwrap_or(cur);
+                let cur = self.ledger.entry(&self.attempt)?.unwrap_or(cur);
                 return Ok((res, cur, true));
             }
             Ok((res, cur, false))

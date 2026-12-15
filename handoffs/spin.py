@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import assess, display, paths
 from .herdr import HerdrError
+from .ledger import LedgerError
 
 PIDFILE = "spinner.pid"
 ROOT = Path(__file__).resolve().parent.parent
@@ -151,7 +152,7 @@ def run(herdr, ledger, cfg_fn=paths.config, ticks=None, sleep=time.sleep, clock=
                     prev, fails = working, 0
                     if err is not None:
                         raise err
-                except (HerdrError, OSError, ValueError):
+                except (HerdrError, LedgerError, OSError, ValueError):   # a failed step
                     listed = None
                     fails += 1
                     if fails >= MAX_FAILS:
@@ -162,7 +163,7 @@ def run(herdr, ledger, cfg_fn=paths.config, ticks=None, sleep=time.sleep, clock=
                 sleep(interval(cfg) if prev else 1.0)
             return 0
         finally:
-            with contextlib.suppress(HerdrError, OSError, ValueError):
+            with contextlib.suppress(HerdrError, LedgerError, OSError, ValueError):
                 if prev:
                     settle(herdr, ledger, cfg_fn(), prev, listing(herdr))
             with contextlib.suppress(OSError):

@@ -313,7 +313,7 @@ pub fn selection(rws: &[Value], selected: usize, selected_pane: Option<&str>) ->
 
 pub fn text(herdr: &Herdr, ledger: &Ledger, cfg: &Value, width: usize) -> crate::error::Result<String> {
     let ag = herdr.agents()?;
-    let rws = rows(&ledger.open_entries(), &ag, None, &live_views(&ag, cfg));
+    let rws = rows(&ledger.open_entries()?, &ag, None, &live_views(&ag, cfg));
     let gl = g(cfg, "glyphs").clone();
     Ok(render(&rws, width, &ledger.stats.borrow(), &gl, None, None).join("\n"))
 }
@@ -384,7 +384,7 @@ pub fn statusline(text: &str, herdr: &Herdr, cfg: &Value, pane: Option<&str>) ->
     let cut_text: String = text.chars().take(262144).collect();
     let payload = crate::util::loads(if cut_text.trim().is_empty() { "{}" } else { &cut_text }).unwrap_or(json!({}));
     let rws = match herdr.agents_socket_t(1.0) {
-        Ok(agents) => rows(&ledger.open_entries(), &agents, None, &Value::Null),
+        Ok(agents) => rows(&ledger.open_entries().unwrap_or_default(), &agents, None, &Value::Null), // tolerant reader
         Err(_) => vec![],
     };
     let mut sub: Option<String> = None;
@@ -406,7 +406,7 @@ pub fn statusline(text: &str, herdr: &Herdr, cfg: &Value, pane: Option<&str>) ->
 /// One line for [ui] tab_bar_right (a command widget).
 pub fn tabbar(herdr: &Herdr, ledger: &Ledger, cfg: &Value) -> crate::error::Result<String> {
     let gl = g(cfg, "glyphs").clone();
-    let rws: Vec<Value> = rows(&ledger.open_entries(), &herdr.agents()?, None, &Value::Null)
+    let rws: Vec<Value> = rows(&ledger.open_entries()?, &herdr.agents()?, None, &Value::Null)
         .into_iter()
         .filter(|r| !r["entry"].is_null())
         .collect();
@@ -467,8 +467,16 @@ pub fn ui(herdr: &Herdr, ledger: &Ledger, cfg: &Value) -> i32 {
     let (mut sel, mut selected_pane, mut msg, mut view_on) = (0i64, None, String::new(), false);
     let gl = g(cfg, "glyphs").clone();
     loop {
+        let entries = match ledger.open_entries() {
+            Ok(es) => es,
+            Err(e) => {
+                drop(term); // restores the screen before the message
+                eprintln!("handoffs board: {e}");
+                return 1;
+            }
+        };
         let rws = match herdr.agents() {
-            Ok(a) => rows(&ledger.open_entries(), &a, None, &live_views(&a, cfg)),
+            Ok(a) => rows(&entries, &a, None, &live_views(&a, cfg)),
             Err(e) => {
                 msg = format!("herdr: {e}");
                 vec![]
@@ -551,8 +559,11 @@ pub fn ui(herdr: &Herdr, ledger: &Ledger, cfg: &Value) -> i32 {
                 }
             }
             Key::Char('c') => {
-                let ok: Vec<Value> =
-                    actions::finished(ledger).into_iter().filter(|e| actions::resolve_close(e, herdr).0).collect();
+                let ok: Vec<Value> = actions::finished(ledger)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| actions::resolve_close(e, herdr).0)
+                    .collect();
                 if ok.is_empty() {
                     msg =
                         "nothing to close (only completed tabs this plugin created whose live identity still matches)"
@@ -623,7 +634,7 @@ pub fn reply_popup(herdr: &Herdr, ledger: &Ledger) -> crate::error::Result<i32> 
         if truthy(g(&c, "focused_pane_agent")) { g(&c, "focused_pane_id").as_str().map(String::from) } else { None };
     if target.as_deref().map(|t| t.is_empty()).unwrap_or(true) {
         let done: Vec<Value> = ledger
-            .open_entries()
+            .open_entries()?
             .into_iter()
             .filter(|e| assess::is(g(e, "phase"), &["completed", "no_ack", "limited"]))
             .collect();
@@ -642,7 +653,7 @@ pub fn reply_popup(herdr: &Herdr, ledger: &Ledger) -> crate::error::Result<i32> 
 /// Lists every candidate with its resolved live tuple; only matching ones are offered, after one 'y'.
 pub fn close_popup(herdr: &Herdr, ledger: &Ledger) -> crate::error::Result<i32> {
     let mut ok = vec![];
-    for e in actions::finished(ledger) {
+    for e in actions::finished(ledger)? {
         let (good, _, why) = actions::resolve_close(&e, herdr);
         println!(
             "  {} {} tab {} pane {}: {}",

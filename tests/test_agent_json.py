@@ -198,6 +198,30 @@ class Scenarios(ControlBase):
         self.assertEqual(self.fake()["calls"], [], "Herdr was called with an unusable ledger")
         return out
 
+    @unittest.skipUnless(os.path.exists("/proc/self/mem"), "needs /proc/self/mem")
+    def sc_ledger_read_error(self):
+        # the ledger opens but reading it fails (EIO from /proc/self/mem): ledger_failed, never a false not_found.
+        # Only read-only commands here: nothing may ever append to that path.
+        state = self.tmp / "eio"
+        state.mkdir(mode=0o700)
+        (state / "handoffs-ledger.v1.jsonl").symlink_to("/proc/self/mem")
+        self.env["HANDOFFS_STATE_DIR"] = str(state)
+        out = []
+        for args in (["watch", A, "--json", "--timeout", "1"], ["prompt", A, "--json"]):
+            p = self.h(*args)
+            self.assertEqual(p.returncode, 1, (args, p.stderr))
+            d = self.one_json(p)
+            self.assertEqual(d["error"], {"code": "ledger_failed", "message":
+                             "cannot read the ledger <tmp>/eio/handoffs-ledger.v1.jsonl: Input/output error"}, args)
+            out.append(d)
+        for args in (["close"], ["adopt", "some-agent", "--attempt", A]):
+            p = self.h(*args)
+            self.assertEqual((p.returncode, p.stdout), (1, ""), args)
+            self.assertIn("cannot read the ledger", p.stderr, args)
+            out.append(self.norm(p.stderr))
+        self.assertEqual(self.fake()["calls"], [], "Herdr was called after a failed ledger read")
+        return out
+
     # ---- start popup ------------------------------------------------------------------------------------------------
 
     def sc_start_popup_reads_briefs_dir(self):
@@ -215,7 +239,8 @@ class Scenarios(ControlBase):
     def sc_help_and_usage_errors(self):
         for args in (["--help"], ["-h"], ["start", "--help"], ["watch", "-h"], ["prompt", "--help"],
                      ["start", "--brief", "x", "--help"], ["--json", "--help"], ["watch", "--bogus", "--help"],
-                     ["start", "--brief", "x", "--bogus", "--help"], ["start", "--he"]):
+                     ["start", "--brief", "x", "--bogus", "--help"], ["start", "--he"], ["watch", "--help", "--h"],
+                     ["watch", A, "--help", "--h"], ["--", "watch", "--help"], ["watch", A, "-hx=1"]):
             p = self.h(*args)
             self.assertEqual(p.returncode, 0, (args, p.stderr))
             self.assertTrue(p.stdout.startswith("usage: handoffs"), (args, p.stdout))
@@ -224,7 +249,9 @@ class Scenarios(ControlBase):
         self.assertFalse((self.tmp / "state").exists(), "--help created the state directory")
         self.assertEqual(self.fake()["calls"], [], "--help called Herdr")
         for args in (["watch"], ["bogus", "--help"], ["prompt", A, "--yes"], ["watch", A, "--exit-on", "never"],
-                     ["start", "--brief", "--help"], ["watch", A, "--h"], ["start", "--", "--json"]):
+                     ["start", "--brief", "--help"], ["watch", A, "--h"], ["start", "--", "--json"],
+                     ["--help=1"], ["-h=1"], ["watch", "--help=1"], ["watch", A, "-h-x"], ["--", "--help"],
+                     ["--", "--json"], ["--", "--", "status"], ["watch", A, "--h", "--help"]):
             p = self.h(*args)
             self.assertEqual(p.returncode, 2, args)
             self.assertEqual(p.stdout, "", args)
@@ -235,7 +262,8 @@ class Scenarios(ControlBase):
                      ["--json", "bogus"], ["close", "--json"], ["watch", A, "--timeout", "x", "--json"],
                      ["start", "--brief", str(self.brief), "--prompt", "--help", "--json"],
                      ["start", "--json", "--brief", str(self.brief), "--prompt", "-x"],
-                     ["adopt", "--json"]):
+                     ["adopt", "--json"], ["watch", A, "--help=bad", "--json"],
+                     ["watch", A, "--timeout", "-1abc", "--json"]):
             p = self.h(*args)
             self.assertEqual(p.returncode, 2, args)
             d = self.one_json(p)
@@ -259,9 +287,16 @@ class Scenarios(ControlBase):
         d = self.one_json(q)
         self.assertEqual(d["result"]["plan"]["prompt"], "--help")
         self.assertEqual(self.calls("tab", "create"), [])
-        r = self.h("start", "--brief", str(self.brief), "--cwd", "/w", "--prompt", "-5", "--dry-run", "--json")
-        self.assertEqual(self.one_json(r)["result"]["plan"]["prompt"], "-5")    # a negative number is a value
-        return [d["result"]["plan"]["prompt"]]
+        prompts = [d["result"]["plan"]["prompt"]]
+        # argparse's negative-number rule (`-\.?\d` at the start): these are values, not options
+        for v in ("-5", "-1e3", "-1.", "-.5", "-1.x"):
+            r = self.h("start", "--brief", str(self.brief), "--cwd", "/w", "--prompt", v, "--dry-run", "--json")
+            self.assertEqual(self.one_json(r)["result"]["plan"]["prompt"], v)
+            prompts.append(v)
+        for v in ("-1e3", "-1."):   # a negative timeout parses (and has nothing to wait for: not_found here)
+            w = self.h("watch", A, "--timeout", v, "--json")
+            self.assertEqual((w.returncode, self.one_json(w)["error"]["code"]), (1, "not_found"), (v, w.stderr))
+        return prompts
 
 
 SCENARIOS = sorted(n for n in dir(Scenarios) if n.startswith("sc_"))

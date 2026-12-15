@@ -72,27 +72,32 @@ _local = threading.local()
 
 
 class Ledger:
-    def __init__(self, path=None):
+    def __init__(self, path=None, strict=False):
         self.path = Path(path) if path else paths.state_dir() / FILENAME
         self.stats = {"corrupt": 0, "unsupported": 0, "partial_tail": False}
+        self.strict = strict   # a read error is a LedgerError, not an empty ledger (see open)
 
     @classmethod
     def open(cls):
         """The ledger of a CLI command, checked: LedgerError when the state directory cannot be created or the ledger
-        exists but cannot be read (a missing ledger is an empty one). Ledger() alone reads such a ledger as empty."""
+        exists but cannot be read (a missing ledger is an empty one), here and at every later read. Ledger() alone
+        reads such a ledger as empty (Herdr's event hook must never fail on it)."""
         try:
             d = paths.state_dir()
         except OSError as e:
             raise LedgerError(f"cannot use the state directory {paths.state_path()}: {e.strerror or e}") from None
-        led = cls(d / FILENAME)
+        led = cls(d / FILENAME, strict=True)
         try:
             with open(led.path, "rb"):
                 pass
         except FileNotFoundError:
             pass
         except OSError as e:
-            raise LedgerError(f"cannot read the ledger {led.path}: {e.strerror or e}") from None
+            raise led._read_error(e) from None
         return led
+
+    def _read_error(self, e):
+        return LedgerError(f"cannot read the ledger {self.path}: {e.strerror or e}")
 
     # ---- writing --------------------------------------------------------------------------------------------------
 
@@ -129,7 +134,11 @@ class Ledger:
                 size = f.tell()
                 f.seek(max(0, size - 65536))
                 chunk = f.read()
-        except OSError:
+        except FileNotFoundError:
+            return 0, True
+        except OSError as e:
+            if self.strict:   # a guessed seq could repeat one already written
+                raise self._read_error(e) from None
             return 0, True
         newline = chunk.endswith(b"\n") or not chunk
         for line in reversed(chunk.splitlines()):
@@ -175,7 +184,11 @@ class Ledger:
         self.stats = {"corrupt": 0, "unsupported": 0, "partial_tail": False}
         try:
             raw = self.path.read_bytes()
-        except OSError:
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            if self.strict:   # an empty ledger would make every lookup a false "not found"
+                raise self._read_error(e) from None
             return []
         lines = raw.split(b"\n")
         self.stats["partial_tail"] = bool(lines and lines[-1].strip())

@@ -65,6 +65,8 @@ pub struct Ledger {
     pub stats: RefCell<Value>,
     depth: Cell<u32>,
     lock_fd: RefCell<Option<std::fs::File>>,
+    /// a read error is an Error::Ledger, not an empty ledger (see open)
+    strict: bool,
 }
 
 fn fresh_stats() -> Value {
@@ -81,13 +83,14 @@ impl Ledger {
     }
 
     /// The ledger of a CLI command, checked: an error when the state directory cannot be created or the ledger
-    /// exists but cannot be read (a missing ledger is an empty one). Ledger::new() alone reads such a ledger as empty.
+    /// exists but cannot be read (a missing ledger is an empty one), here and at every later read. Ledger::new()
+    /// alone reads such a ledger as empty (Herdr's event hook must never fail on it).
     pub fn open() -> Result<Ledger> {
         let reason = crate::util::os_reason;
         let dir = paths::try_state_dir().map_err(|e| {
             Error::Ledger(format!("cannot use the state directory {}: {}", paths::state_path().display(), reason(&e)))
         })?;
-        let led = Ledger::at(dir.join(FILENAME));
+        let led = Ledger { strict: true, ..Ledger::at(dir.join(FILENAME)) };
         let readable = match std::fs::File::open(&led.path) {
             // File::open succeeds on a directory, open(2) for reading in Python does not
             Ok(f) if f.metadata().map(|m| m.is_dir()).unwrap_or(false) => {
@@ -97,13 +100,30 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         };
-        readable
-            .map_err(|e| Error::Ledger(format!("cannot read the ledger {}: {}", led.path.display(), reason(&e))))?;
+        readable.map_err(|e| led.read_error(&e))?;
         Ok(led)
     }
 
+    fn read_error(&self, e: &std::io::Error) -> Error {
+        Error::Ledger(format!("cannot read the ledger {}: {}", self.path.display(), crate::util::os_reason(e)))
+    }
+
+    /// A failed read: an empty ledger when tolerant or the file is missing, else the error.
+    fn unread<T: Default>(&self, e: std::io::Error) -> Result<T> {
+        if self.strict && e.kind() != std::io::ErrorKind::NotFound {
+            return Err(self.read_error(&e));
+        }
+        Ok(T::default())
+    }
+
     pub fn at(path: PathBuf) -> Ledger {
-        Ledger { path, stats: RefCell::new(fresh_stats()), depth: Cell::new(0), lock_fd: RefCell::new(None) }
+        Ledger {
+            path,
+            stats: RefCell::new(fresh_stats()),
+            depth: Cell::new(0),
+            lock_fd: RefCell::new(None),
+            strict: false,
+        }
     }
 
     // ---- writing ---------------------------------------------------------------------------------------------
@@ -142,31 +162,35 @@ impl Ledger {
     }
 
     /// (last seq, file ends with a newline) from the end of the file.
-    fn tail(&self) -> (i64, bool) {
-        let mut f = match std::fs::File::open(&self.path) {
-            Ok(f) => f,
-            Err(_) => return (0, true),
-        };
-        let size = f.seek(SeekFrom::End(0)).unwrap_or(0);
-        let _ = f.seek(SeekFrom::Start(size.saturating_sub(65536)));
+    /// Strict: a read error is returned (a guessed seq could repeat one already written).
+    fn tail(&self) -> Result<(i64, bool)> {
         let mut chunk = Vec::new();
-        let _ = f.read_to_end(&mut chunk);
+        let read = std::fs::File::open(&self.path).and_then(|mut f| {
+            let size = f.seek(SeekFrom::End(0))?;
+            f.seek(SeekFrom::Start(size.saturating_sub(65536)))?;
+            f.read_to_end(&mut chunk)?;
+            Ok(size)
+        });
+        let size = match read {
+            Ok(size) => size,
+            Err(e) => return self.unread(e).map(|()| (0, true)),
+        };
         let newline = chunk.is_empty() || chunk.ends_with(b"\n");
         for line in chunk.split(|&b| b == b'\n').rev() {
             let Ok(t) = std::str::from_utf8(line) else { continue };
             if let Some(Value::Object(r)) = crate::util::loads(t) {
                 if let Some(Value::Number(n)) = r.get("seq") {
                     if let Some(i) = n.as_i64() {
-                        return (i, newline);
+                        return Ok((i, newline));
                     }
                 }
             }
         }
         if size > 65536 {
-            let m = self.records().iter().filter_map(|r| g(r, "seq").as_i64()).max().unwrap_or(0);
-            return (m, newline);
+            let m = self.records()?.iter().filter_map(|r| g(r, "seq").as_i64()).max().unwrap_or(0);
+            return Ok((m, newline));
         }
-        (0, newline)
+        Ok((0, newline))
     }
 
     /// Append one record. `fields` keep their order after the five fixed keys; `ts` None = now.
@@ -201,7 +225,7 @@ impl Ledger {
             return Err(Error::Ledger("the prompt text never enters the ledger (store prompt_sha256)".into()));
         }
         self.locked(|| {
-            let (seq, newline) = self.tail();
+            let (seq, newline) = self.tail()?;
             let mut rec = Obj::new();
             rec.insert("schema".into(), json!(SCHEMA));
             rec.insert("seq".into(), json!(seq + 1));
@@ -229,13 +253,15 @@ impl Ledger {
 
     // ---- reading ---------------------------------------------------------------------------------------------
 
-    pub fn records(&self) -> Vec<Value> {
+    /// Strict: a read error other than a missing file is an error (an empty ledger would make every lookup a false
+    /// "not found").
+    pub fn records(&self) -> Result<Vec<Value>> {
         let mut stats = fresh_stats();
         let raw = match std::fs::read(&self.path) {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
                 *self.stats.borrow_mut() = stats;
-                return vec![];
+                return self.unread(e);
             }
         };
         let lines: Vec<&[u8]> = raw.split(|&b| b == b'\n').collect();
@@ -266,19 +292,19 @@ impl Ledger {
         stats["corrupt"] = json!(corrupt);
         stats["unsupported"] = json!(unsupported);
         *self.stats.borrow_mut() = stats;
-        out
+        Ok(out)
     }
 
     /// attempt -> folded view, oldest first (see handoffs/ledger.py Ledger.entries).
-    pub fn entries(&self) -> Vec<(String, Value)> {
+    pub fn entries(&self) -> Result<Vec<(String, Value)>> {
         self.entries_until(None)
     }
 
     /// entries() as they were after the record `until` (every record when None).
-    pub fn entries_until(&self, until: Option<i64>) -> Vec<(String, Value)> {
+    pub fn entries_until(&self, until: Option<i64>) -> Result<Vec<(String, Value)>> {
         let mut out: Vec<(String, Value)> = vec![];
         let mut idx: std::collections::HashMap<String, usize> = Default::default();
-        for r in self.records() {
+        for r in self.records()? {
             if until.is_some_and(|u| g(&r, "seq").as_i64().unwrap_or(0) > u) {
                 continue;
             }
@@ -382,51 +408,52 @@ impl Ledger {
                 _ => {}
             }
         }
-        out
+        Ok(out)
     }
 
-    pub fn entry(&self, attempt: &str) -> Option<Value> {
+    pub fn entry(&self, attempt: &str) -> Result<Option<Value>> {
         self.entry_until(attempt, None)
     }
 
     /// The entry of `attempt` as it was after the record `until`: the hand-off a watch result describes.
-    pub fn entry_until(&self, attempt: &str, until: Option<i64>) -> Option<Value> {
-        self.entries_until(until).into_iter().find(|(a, _)| a == attempt).map(|(_, e)| e)
+    pub fn entry_until(&self, attempt: &str, until: Option<i64>) -> Result<Option<Value>> {
+        Ok(self.entries_until(until)?.into_iter().find(|(a, _)| a == attempt).map(|(_, e)| e))
     }
 
-    pub fn open_entries(&self) -> Vec<Value> {
-        self.entries().into_iter().map(|(_, e)| e).filter(|e| !closed(e)).collect()
+    pub fn open_entries(&self) -> Result<Vec<Value>> {
+        Ok(self.entries()?.into_iter().map(|(_, e)| e).filter(|e| !closed(e)).collect())
     }
 
-    pub fn attempts(&self) -> std::collections::HashSet<String> {
-        self.entries().into_iter().map(|(a, _)| a).collect()
+    pub fn attempts(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self.entries()?.into_iter().map(|(a, _)| a).collect())
     }
 
     /// By attempt ID, agent name or pane ID; the newest open entry wins, then the newest closed one.
-    pub fn find(&self, key: &str) -> Option<Value> {
-        let ents: Vec<Value> = self.entries().into_iter().map(|(_, e)| e).collect();
+    pub fn find(&self, key: &str) -> Result<Option<Value>> {
+        let ents: Vec<Value> = self.entries()?.into_iter().map(|(_, e)| e).collect();
         let open: Vec<&Value> = ents.iter().filter(|e| !closed(e)).collect();
         let all: Vec<&Value> = ents.iter().collect();
         for pool in [open, all] {
             for e in pool.into_iter().rev() {
                 if ["attempt", "name", "pane"].iter().any(|k| g(e, k).as_str() == Some(key)) {
-                    return Some(e.clone());
+                    return Ok(Some(e.clone()));
                 }
             }
         }
-        None
+        Ok(None)
     }
 
-    pub fn by_pane(&self, pane: &str) -> Option<Value> {
-        self.open_entries().into_iter().rev().find(|e| g(e, "pane").as_str() == Some(pane))
+    pub fn by_pane(&self, pane: &str) -> Result<Option<Value>> {
+        Ok(self.open_entries()?.into_iter().rev().find(|e| g(e, "pane").as_str() == Some(pane)))
     }
 
     /// Records of one attempt with a seq greater than `seq`.
-    pub fn since(&self, attempt: &str, seq: i64) -> Vec<Value> {
-        self.records()
+    pub fn since(&self, attempt: &str, seq: i64) -> Result<Vec<Value>> {
+        Ok(self
+            .records()?
             .into_iter()
             .filter(|r| g(r, "attempt").as_str() == Some(attempt) && g(r, "seq").as_i64().unwrap_or(0) > seq)
-            .collect()
+            .collect())
     }
 }
 
@@ -533,7 +560,7 @@ type Plan = Vec<(String, Vec<(&'static str, Option<String>, Vec<(&'static str, V
 pub fn import_v0(ledger: &Ledger, path: Option<&str>, dry_run: bool) -> Result<Value> {
     let path: PathBuf = path.map(PathBuf::from).unwrap_or_else(v0_path);
     let (recs, bad) = read_v0(&path);
-    let have = ledger.attempts();
+    let have = ledger.attempts()?;
     let mut plan: Plan = vec![];
     let pos = |plan: &Plan, a: &str| plan.iter().position(|(x, _)| x == a);
     let ps = path.display().to_string();
@@ -637,7 +664,7 @@ pub fn import_v0(ledger: &Ledger, path: Option<&str>, dry_run: bool) -> Result<V
     attempts.sort();
     if !dry_run {
         ledger.locked(|| -> Result<()> {
-            let have = ledger.attempts();
+            let have = ledger.attempts()?;
             for (a, list) in &plan {
                 if have.contains(a) {
                     continue;
@@ -656,4 +683,30 @@ pub fn import_v0(ledger: &Ledger, path: Option<&str>, dry_run: bool) -> Result<V
         ("v0_path", json!(ps)),
         ("dry_run", json!(dry_run)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strict_ledger_never_reads_a_read_error_as_empty() {
+        // /proc/self/mem opens, and reading it from offset 0 fails with EIO: a read error after a good open
+        let dir = std::env::temp_dir().join(format!("handoffs-ledger-eio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILENAME);
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+        let strict = Ledger { strict: true, ..Ledger::at(path.clone()) };
+        let e = strict.find("A").unwrap_err().to_string();
+        assert!(e.contains("cannot read the ledger") && e.contains("Input/output error"), "{e}");
+        assert!(strict.records().is_err() && strict.since("A", 0).is_err());
+        // so append never guesses a seq (not called here: it would write)
+        assert!(strict.tail().is_err());
+        // Herdr's event hook keeps its tolerant reader; a missing ledger is an empty one in both
+        assert_eq!(Ledger::at(path.clone()).find("A").unwrap(), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(strict.find("A").unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

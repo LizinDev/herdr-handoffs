@@ -20,11 +20,17 @@ Both builds read the command line the way Python's `argparse` does:
 
 - An option that takes a value never takes another option as its value. `--prompt --help` is a usage error
   (`argument --prompt: expected one argument`), and nothing starts. Write `--prompt=--help` for a value that starts
-  with `-`. Negative numbers (`-5`), a lone `-` and values with a space are taken as values.
+  with `-`. A lone `-`, values with a space, and anything that starts with `-` and a digit, or with `-.` and a
+  digit, are taken as values (`-5`, `-1e3`, `-1.`, `-.5`). The option's own type check still applies:
+  `--timeout -1abc` is `invalid float value`.
 - `-h` or `--help` prints the help even after an unknown option (`handoffs watch --bogus --help`), but not after a
-  bad value (`--exit-on never --help` is a usage error) and not among the agent's arguments after `--`.
+  bad value (`--exit-on never --help` is a usage error) and not among the agent's arguments after `--`. The help
+  takes no value: `--help=1` and `-h=1` are usage errors (`ignored explicit argument '1'`).
 - A long option may be shortened to any unambiguous prefix (`--tim 60` is `--timeout 60`). An ambiguous one
-  (`watch A --h`, which could be `--help` or `--heartbeat`) is a usage error.
+  (`watch A --h`, which could be `--help` or `--heartbeat`) is a usage error when the parser reaches it, so a
+  `--help` before it still prints the help.
+- A `--` before the command makes the next word the command, whatever it looks like: `handoffs -- status` runs
+  `status`, and `handoffs -- --help` is `invalid choice: '--help'`.
 
 ## JSON output
 
@@ -55,8 +61,10 @@ and is not read. Without `--json`, stdout stays empty.
 ```
 
 A missing ledger is an empty one. A state directory that cannot be created, or a ledger file that exists but cannot
-be read, stops every command that uses the ledger with exit `1` and `ledger_failed`, before Herdr is called. It is
-never read as an empty ledger, so `watch` cannot report a false `not_found`.
+be read, stops every command that uses the ledger with exit `1` and `ledger_failed`, before Herdr is called. A read
+that fails later (an I/O error while a command or `watch` runs) is the same `ledger_failed` error, and nothing is
+appended after it. The ledger is never read as an empty one, so `watch` cannot report a false `not_found`. Herdr's
+event hook is the exception: it reads an unreadable ledger as an empty one, so it records nothing.
 
 `status`, `reply` and `usage` keep their own JSON shapes, described below.
 

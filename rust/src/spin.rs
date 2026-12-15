@@ -55,16 +55,23 @@ fn live_map(herdr: &Herdr) -> crate::error::Result<BTreeMap<String, Value>> {
 }
 
 /// Put the static icon back on agents that stopped working.
-fn settle(herdr: &Herdr, ledger: &Ledger, cfg: &Value, panes: &BTreeSet<String>, live: &BTreeMap<String, Value>) {
+fn settle(
+    herdr: &Herdr,
+    ledger: &Ledger,
+    cfg: &Value,
+    panes: &BTreeSet<String>,
+    live: &BTreeMap<String, Value>,
+) -> crate::error::Result<()> {
     for p in panes {
         let Some(a) = live.get(p) else { continue };
-        match ledger.by_pane(p) {
+        match ledger.by_pane(p)? {
             Some(e) if !assess::is(g(&e, "phase"), &FINAL) => display::show(herdr, &e, &Value::Null),
             _ => {
                 display::mark(herdr, p, a, g(cfg, "glyphs"), None, &Value::Null);
             }
         }
     }
+    Ok(())
 }
 
 fn working_of(live: &BTreeMap<String, Value>) -> BTreeSet<String> {
@@ -126,7 +133,7 @@ pub fn run(herdr: &Herdr, ledger: &Ledger, ticks: Option<usize>) -> i32 {
             let working = working_of(&live);
             if fresh {
                 let stopped: BTreeSet<String> = prev.difference(&working).cloned().collect();
-                settle(herdr, ledger, &cfg, &stopped, &live);
+                settle(herdr, ledger, &cfg, &stopped, &live)?; // a ledger read error is a failed step
             }
             let fr = frames(&cfg);
             let res = frame(herdr, &fr[n % fr.len()], &working, &live);
@@ -159,7 +166,7 @@ pub fn run(herdr: &Herdr, ledger: &Ledger, ticks: Option<usize>) -> i32 {
     }
     if !prev.is_empty() {
         if let Ok(live) = live_map(herdr) {
-            settle(herdr, ledger, &paths::config(), &prev, &live);
+            let _ = settle(herdr, ledger, &paths::config(), &prev, &live);
         }
     }
     if std::fs::read_to_string(&pidfile).map(|t| t.trim() == me.to_string()).unwrap_or(false) {

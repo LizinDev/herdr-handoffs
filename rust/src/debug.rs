@@ -204,7 +204,7 @@ pub fn main(what: &str, rest: &[String]) -> Result<i32> {
         },
         "ledger" => {
             let l = crate::ledger::Ledger::new();
-            let es: Vec<Value> = l.entries().into_iter().map(|(_, e)| e).collect();
+            let es: Vec<Value> = l.entries()?.into_iter().map(|(_, e)| e).collect();
             json!({"entries": es, "stats": l.stats.borrow().clone()})
         }
         _ => return action(format!("debug: unknown {what}")),

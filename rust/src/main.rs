@@ -168,62 +168,74 @@ enum Tok {
     Opt(String, Option<String>),
     /// looks like an option but is none of them: an unrecognized argument
     Unknown,
+    /// a prefix of more than one option: argparse's error when it reaches this word, not before
+    Ambiguous(String),
     /// a value or a positional argument (also `-`, negative numbers and anything with a space)
     Arg,
     /// `--`: everything after it is positional
     Sep,
 }
 
+/// argparse's negative-number rule (Python 3.14 `-\.?\d`, matched at the start): `-1e3`, `-1.` and `-1x` are
+/// values, never options (the value's own type check comes later).
 fn negative_number(t: &str) -> bool {
-    let b = t.as_bytes();
-    if b.len() < 2 || b[0] != b'-' {
-        return false;
-    }
-    let r = &t[1..];
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    digits(r) || r.split_once('.').map(|(a, f)| a.bytes().all(|c| c.is_ascii_digit()) && digits(f)).unwrap_or(false)
+    let r = t.strip_prefix('-').unwrap_or("");
+    let r = r.strip_prefix('.').unwrap_or(r);
+    t.starts_with('-') && r.bytes().next().is_some_and(|c| c.is_ascii_digit())
 }
 
-fn classify(t: &str, known: &[&str]) -> std::result::Result<Tok, String> {
+fn classify(t: &str, known: &[&str]) -> Tok {
     if !t.starts_with('-') || t.len() == 1 {
-        return Ok(Tok::Arg);
+        return Tok::Arg;
     }
     if t == "--" {
-        return Ok(Tok::Sep);
+        return Tok::Sep;
     }
-    if t == "-h" || (t.starts_with("-h") && !t.starts_with("--")) {
-        return Ok(Tok::Opt("--help".into(), None)); // -hX: argparse runs -h first, and the help exits
+    if let Some(rest) = t.strip_prefix("-h").filter(|_| !t.starts_with("--")) {
+        // -hX: argparse runs -h first, and the help exits; -h=X and -h-X give -h a value it ignores (an error)
+        let inline = match rest.as_bytes().first() {
+            Some(b'=') => Some(rest[1..].to_string()),
+            Some(b'-') => Some(rest.to_string()),
+            _ => None,
+        };
+        return Tok::Opt("--help".into(), inline);
     }
     if known.contains(&t) {
-        return Ok(Tok::Opt(t.to_string(), None));
+        return Tok::Opt(t.to_string(), None);
     }
     let (name, inline) = match t.split_once('=') {
         Some((n, v)) => (n, Some(v.to_string())),
         None => (t, None),
     };
     if inline.is_some() && known.contains(&name) {
-        return Ok(Tok::Opt(name.to_string(), inline));
+        return Tok::Opt(name.to_string(), inline);
     }
     if name.starts_with("--") {
         // argparse accepts an unambiguous prefix of a long option (allow_abbrev)
         let m: Vec<&str> = known.iter().copied().filter(|k| k.starts_with(name)).collect();
         if m.len() > 1 {
-            return Err(format!("ambiguous option: {t} could match {}", m.join(", ")));
+            return Tok::Ambiguous(format!("ambiguous option: {t} could match {}", m.join(", ")));
         }
         if let Some(k) = m.first() {
-            return Ok(Tok::Opt(k.to_string(), inline));
+            return Tok::Opt(k.to_string(), inline);
         }
     }
     if negative_number(t) || t.contains(' ') {
-        return Ok(Tok::Arg);
+        return Tok::Arg;
     }
-    Ok(Tok::Unknown)
+    Tok::Unknown
+}
+
+/// argparse's error for `--help=X` (and `-h=X`): the help takes no value.
+fn help_value(v: &str) -> String {
+    format!("argument -h/--help: ignored explicit argument {}", util::pyrepr_str(v))
 }
 
 /// The parsed command line, the way argparse does it in handoffs/cli.py: an option that takes a value never takes
 /// another option as its value (`--prompt=--help` spells a literal one), `-h`/`--help` wins over whatever comes
 /// after it except a bad value, unknown options are reported after the rest was read, unambiguous prefixes of long
-/// options work. Each Err is the message of a usage error (exit 2).
+/// options work (an ambiguous one fails when it is reached), `--help=X` is an error, a top-level `--` makes the
+/// next word the command. Each Err is the message of a usage error (exit 2).
 pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
     let hoisted: Vec<String>;
     let argv = if argv.len() >= 2 && argv[0] == "--json" && JSON_CMDS.contains(&argv[1].as_str()) {
@@ -244,10 +256,15 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
     let mut extras: Vec<String> = vec![];
     let mut i = 0;
     while i < argv.len() {
-        match classify(&argv[i], &["--help"])? {
+        match classify(&argv[i], &["--help"]) {
+            Tok::Opt(_, Some(v)) => return Err(help_value(&v)),
             Tok::Opt(..) => return Ok(new("", true)),
+            Tok::Ambiguous(e) => return Err(e),
             Tok::Unknown => extras.push(argv[i].clone()),
-            Tok::Sep => {}
+            Tok::Sep => {
+                i += 1; // the next word is the command, even one that looks like an option
+                break;
+            }
             Tok::Arg => break,
         }
         i += 1;
@@ -262,9 +279,9 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
     };
     let known: Vec<&str> = ["--help"].iter().chain(valued).chain(flags).copied().collect();
     let argv = &argv[i + 1..];
-    // like argparse, every token before `--` is classified first: an ambiguous prefix fails before anything else
+    // like argparse, every token before `--` is classified first (an ambiguous prefix fails only when reached)
     let sep = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
-    let toks = argv[..sep].iter().map(|t| classify(t, &known)).collect::<std::result::Result<Vec<Tok>, String>>()?;
+    let toks: Vec<Tok> = argv[..sep].iter().map(|t| classify(t, &known)).collect();
     let tok = |j: usize| {
         if j < sep {
             &toks[j]
@@ -288,6 +305,7 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
         match kind {
             Tok::Sep => positional_only = true,
             Tok::Unknown => extras.push(t.clone()),
+            Tok::Ambiguous(e) => return Err(e.clone()),
             Tok::Arg => {
                 if a.pos.len() >= pos_names.len() {
                     extras.push(t.clone());
@@ -297,6 +315,9 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
             }
             Tok::Opt(name, inline) => {
                 if name == "--help" {
+                    if let Some(v) = inline {
+                        return Err(help_value(v));
+                    }
                     // the help wins over everything before it, but not inside the agent's own arguments
                     return Ok(new(cmd, true));
                 }
@@ -504,7 +525,7 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
         "status" => {
             if a.flag("--json") {
                 let ag = herdr.agents()?;
-                let rws = board::rows(&ledger.open_entries(), &ag, None, &board::live_views(&ag, &cfg()));
+                let rws = board::rows(&ledger.open_entries()?, &ag, None, &board::live_views(&ag, &cfg()));
                 let list: Vec<Value> = rws
                     .iter()
                     .map(|r| {
@@ -572,7 +593,7 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
             Ok(0)
         }
         "close" => {
-            let fin = actions::finished(ledger);
+            let fin = actions::finished(ledger)?;
             for e in &fin {
                 let (ok, _, why) = actions::resolve_close(e, herdr);
                 println!(
@@ -713,6 +734,55 @@ mod tests {
             .starts_with("argument <command>: invalid choice: 'bogus' (choose from 'start'"));
         assert_eq!(p(&["watch", "A", "--tim", "1"]).unwrap().opt("--timeout"), Some("1"));
         assert_eq!(p(&["watch", "--", "A"]).unwrap().pos, ["A"]);
+    }
+
+    #[test]
+    fn help_takes_no_value_and_negative_numbers_are_values() {
+        // --help=X, -h=X and -h-X are usage errors, never help (argparse: "ignored explicit argument")
+        for (args, v) in [
+            (&["--help=1"][..], "'1'"),
+            (&["-h=1"], "'1'"),
+            (&["watch", "--help=1"], "'1'"),
+            (&["watch", "A", "--help=bad", "--json"], "'bad'"),
+            (&["watch", "A", "--hel=x y"], "'x y'"),
+            (&["watch", "A", "-h-x"], "'-x'"),
+            (&["--help="], "''"),
+        ] {
+            let e = p(args).err().unwrap_or_else(|| panic!("{args:?} parsed"));
+            assert_eq!(e, format!("argument -h/--help: ignored explicit argument {v}"), "{args:?}");
+        }
+        assert!(p(&["watch", "A", "-hx=1"]).unwrap().help);
+        // after a top-level `--` the next word is the command, whatever it looks like
+        for (args, c) in [(&["--", "--help"][..], "'--help'"), (&["--", "--json"], "'--json'"), (&["--", "--"], "'--'")]
+        {
+            let e = p(args).err().unwrap_or_else(|| panic!("{args:?} parsed"));
+            assert!(e.starts_with(&format!("argument <command>: invalid choice: {c} (choose from")), "{args:?}: {e}");
+        }
+        assert!(p(&["--", "watch", "--help"]).unwrap().help);
+        assert_eq!(p(&["--", "status"]).unwrap().cmd, "status");
+        // an ambiguous prefix fails only when argparse reaches it: a --help before it still wins
+        assert!(p(&["watch", "--help", "--h"]).unwrap().help);
+        assert!(p(&["watch", "A", "--help", "--h"]).unwrap().help);
+        assert_eq!(
+            p(&["watch", "A", "--h", "--help"]).err().unwrap(),
+            "ambiguous option: --h could match --help, --heartbeat"
+        );
+        assert_eq!(p(&["watch", "A", "--timeout", "--h"]).err().unwrap(), "argument --timeout: expected one argument");
+        // argparse's negative-number rule is `-\.?\d` at the start: such a word is a value
+        for v in ["-1e3", "-1.", "-.5", "-1", "-1.x"] {
+            assert_eq!(p(&["start", "--brief", "b", "--prompt", v]).unwrap().opt("--prompt"), Some(v));
+        }
+        assert_eq!(p(&["watch", "A", "--timeout", "-1e3"]).unwrap().opt("--timeout"), Some("-1e3"));
+        assert_eq!(p(&["watch", "A", "--timeout", "-1."]).unwrap().opt("--timeout"), Some("-1."));
+        assert_eq!(p(&["watch", "-1e3"]).unwrap().pos, ["-1e3"]);
+        assert_eq!(
+            p(&["watch", "A", "--timeout", "-1abc"]).err().unwrap(),
+            "argument --timeout: invalid float value: '-1abc'"
+        );
+        for v in ["-inf", "-.x", "-x1"] {
+            let e = p(&["watch", "A", "--timeout", v]).err().unwrap();
+            assert_eq!(e, "argument --timeout: expected one argument", "{v}");
+        }
     }
 
     #[test]
