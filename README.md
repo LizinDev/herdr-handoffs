@@ -20,7 +20,7 @@ service.
   (subagents), `$ho_action` (reading, editing, testing...) and more. Only fixed vocabulary goes into them, never
   reply, prompt or screen text.
 - **A board popup** (ATTENTION, WORKING, READY / FINISHED, subagents under their parent), a key to jump to the agent
-  that needs you, the last reply of the focused agent, starting from a brief, and closing finished tabs.
+  that needs you, the last reply of the focused agent, starting from a brief, and closing completed tabs.
 - **Notifications** when a hand-off needs you or ends.
 - **Optional extras:** an animated icon for working agents, short tab titles, a Claude Code status line
   (`ctx 42% · 5h 23% · ◆ rev needs you +1 · ● 3 · 2 sub`), and subagents plus the current action from the agents'
@@ -82,7 +82,7 @@ $H close --yes                                       # close completed tabs the 
 | `status` | Every agent and hand-off, as text or JSON. |
 | `reply`, `usage` | The exact last reply, and tokens, time, model and limits, from the transcript. |
 | `prompt` | Send the stored prompt once after a startup dialog. |
-| `close` | Close finished tabs the plugin created. |
+| `close` | Close completed tabs the plugin created. |
 | `import-v0` | Copy hand-offs from an old v0 ledger. |
 
 `handoffs --help` and `handoffs <command> --help` list the commands and options in both builds. For agents,
@@ -95,11 +95,11 @@ in [docs/reference.md](docs/reference.md).
 
 | Action | What it does |
 |---|---|
-| `agent.handoffs.board` | The board popup. Keys: `enter` go to the tab, `r` last reply, `u` usage, `c` close finished, `v` agent view, `R` recheck, `j`/`k` move, `q` quit. |
+| `agent.handoffs.board` | The board popup. Keys: `enter` go to the tab, `r` last reply, `u` usage, `c` close completed tabs, `v` agent view, `R` recheck, `j`/`k` move, `q` quit. |
 | `agent.handoffs.jump` | Focus the agent that needs you. |
 | `agent.handoffs.reply` | Last reply of the focused agent, in a popup. |
 | `agent.handoffs.start` | Start a hand-off from a brief in `briefs_dir`, in a popup. |
-| `agent.handoffs.close-finished` | Close finished tabs the plugin created, in a popup. |
+| `agent.handoffs.close-finished` | Close completed tabs the plugin created, in a popup. |
 | `agent.handoffs.view` | Toggle Herdr's agent panel view: hand-offs and blocked agents first. |
 | `agent.handoffs.refresh` | Recheck every hand-off. |
 

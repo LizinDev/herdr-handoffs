@@ -1,4 +1,4 @@
-"""handoffs: watched hand-offs between agents in Herdr (prototype).
+"""handoffs: watched hand-offs between agents in Herdr.
 
 The full reference is docs/commands.md. In short:
 
@@ -142,7 +142,7 @@ def parser():
                     ("view", "toggle the agent panel view: hand-offs and blocked agents first"),
                     ("board", "(popup) the board"),
                     ("reply-popup", "(popup) last reply of the focused agent"),
-                    ("close-popup", "(popup) close finished tabs"),
+                    ("close-popup", "(popup) close completed tabs"),
                     ("start-popup", "(popup) start a hand-off from a brief"),
                     ("tabbar", "one line for Herdr's tab bar"),
                     ("agent-hook", "(run by agent hooks) read one hook payload on stdin"),

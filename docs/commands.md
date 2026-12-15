@@ -71,7 +71,7 @@ never read as an empty ledger, so `watch` cannot report a false `not_found`.
 | [`reply`](#reply) | Print the agent's exact last reply, read from its transcript. |
 | [`usage`](#usage) | Print tokens, time, model and Codex limits from the transcript. |
 | [`prompt`](#prompt) | Send the stored prompt once, after a start that stopped at a startup dialog. |
-| [`close`](#close) | Close the finished tabs the plugin created. |
+| [`close`](#close) | Close the completed tabs the plugin created. |
 | [`import-v0`](#import-v0) | Copy hand-offs from an old v0 ledger into the v1 ledger. |
 
 `<attempt|name|pane>` accepts an attempt ID (`TOPIC-20261202.a1`), a Herdr agent name (`codex-topic-a1`) or a

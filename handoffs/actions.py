@@ -16,7 +16,7 @@ import datetime as dt
 import os
 import re
 
-from . import assess, brief as briefs, display, hook, titles, transcripts
+from . import assess, brief, display, hook, titles, transcripts
 from .herdr import HerdrError
 from .ledger import ATTEMPT, Ledger, drop_prompt, keep_prompt, kept_prompt, now_iso, sha256
 
@@ -51,7 +51,7 @@ def plan_start(brief_path, kind, name=None, cwd=None, attempt=None, report=None,
                native_args=(), ledger=None, live_names=()):
     """Everything `start` will do, without doing it (also the --dry-run output)."""
     try:
-        info = briefs.load(brief_path)
+        info = brief.load(brief_path)
     except OSError as e:   # the native build reports the same as an action error: "<path>: <reason>"
         raise ActionError(f"{brief_path}: {e.strerror or e}") from None
     info["attempt"] = attempt or info["attempt"]
@@ -70,7 +70,7 @@ def plan_start(brief_path, kind, name=None, cwd=None, attempt=None, report=None,
     return {"attempt": info["attempt"], "ack": info["ack"], "report": report_path, "brief": info["brief"],
             "name": name, "kind": kind, "cwd": os.path.abspath(os.path.expanduser(cwd or os.getcwd())),
             "workspace": workspace, "native_args": list(native_args),
-            "prompt": prompt or briefs.one_line_prompt(info)}
+            "prompt": prompt or brief.one_line_prompt(info)}
 
 
 def replan(plan, name, ledger, herdr):

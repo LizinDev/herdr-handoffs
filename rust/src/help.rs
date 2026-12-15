@@ -2,7 +2,7 @@
 #[rustfmt::skip]
 pub const TOP: &str = r#"usage: handoffs [--json] <command> [options]
 
-handoffs: watched hand-offs between agents in Herdr (prototype).
+handoffs: watched hand-offs between agents in Herdr.
 
 commands:
   start         start an agent in a new tab, prompt it and record the hand-off
@@ -22,7 +22,7 @@ commands:
   view          toggle the agent panel view: hand-offs and blocked agents first
   board         (popup) the board
   reply-popup   (popup) last reply of the focused agent
-  close-popup   (popup) close finished tabs
+  close-popup   (popup) close completed tabs
   start-popup   (popup) start a hand-off from a brief
   tabbar        one line for Herdr's tab bar
   agent-hook    (run by agent hooks) read one hook payload on stdin
@@ -220,7 +220,7 @@ options:
 "#,
         "close-popup" => r#"usage: handoffs close-popup
 
-(popup) close finished tabs
+(popup) close completed tabs
 
 options:
   -h, --help  print this help and exit

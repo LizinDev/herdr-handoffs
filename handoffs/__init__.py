@@ -1,4 +1,4 @@
-"""handoffs: a Herdr plugin for watched hand-offs between agents (prototype, stdlib only).
+"""handoffs: a Herdr plugin for watched hand-offs between agents (stdlib only).
 
 Modules:
     herdr        CLI and socket client (the only place that talks to Herdr)
