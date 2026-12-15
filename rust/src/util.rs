@@ -49,6 +49,15 @@ pub fn pystr(v: &Value) -> String {
 }
 
 /// Python's `repr()` of a str: single quotes unless the text has a single quote and no double quote.
+/// The OS's reason for an I/O error without Rust's " (os error N)" suffix: Python's `OSError.strerror`.
+pub fn os_reason(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) if s.ends_with(')') => s[..i].to_string(),
+        _ => s,
+    }
+}
+
 pub fn pyrepr_str(t: &str) -> String {
     let q = if t.contains('\'') && !t.contains('"') { '"' } else { '\'' };
     let mut o = String::new();
@@ -706,6 +715,12 @@ mod tests {
         assert_eq!(dumps(&v), r#"{"a": [1, 2.5, "\u00e9"], "b": {}, "c": []}"#);
         assert_eq!(dumps_utf8(&v), r#"{"a": [1, 2.5, "é"], "b": {}, "c": []}"#);
         assert_eq!(dumps_indent(&v, 1), "{\n \"a\": [\n  1,\n  2.5,\n  \"\\u00e9\"\n ],\n \"b\": {},\n \"c\": []\n}");
+    }
+
+    #[test]
+    fn os_reason_is_strerror() {
+        let e = std::io::Error::from_raw_os_error(libc::ENOTDIR);
+        assert_eq!(os_reason(&e), "Not a directory");
     }
 
     #[test]

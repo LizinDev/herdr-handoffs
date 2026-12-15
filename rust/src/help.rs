@@ -38,6 +38,10 @@ exit codes:
 --json works before or after the command. Full reference: docs/commands.md
 "#;
 
+/// The command names, in the parser's order (the choices of a usage error's "invalid choice").
+#[rustfmt::skip]
+pub const COMMANDS: [&str; 23] = ["start", "adopt", "watch", "status", "reply", "usage", "prompt", "close", "observe", "import-v0", "hook", "startup", "refresh", "jump", "view", "board", "reply-popup", "close-popup", "start-popup", "tabbar", "agent-hook", "statusline", "spinner"];
+
 #[rustfmt::skip]
 pub fn command(cmd: &str) -> Option<&'static str> {
     Some(match cmd {

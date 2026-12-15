@@ -149,6 +149,81 @@ fn spec(cmd: &str) -> Option<CommandSpec> {
     })
 }
 
+/// `handoffs debug --help` (a development command the Python parser does not have, so help.rs has no text for it).
+const DEBUG_HELP: &str = "usage: handoffs debug <what> [ARGS]\n\n(development) the pure parts of the plugin as JSON, \
+                          for the differential tests (tests/test_native_parity.py); not used by Herdr\n";
+
+/// The options of one command with a fixed choice list (argparse `choices`), and the float ones (`type=float`).
+const CHOICES: [(&str, &[&str]); 2] =
+    [("--exit-on", &["done", "actionable"]), ("--blocked", &["auto", "print", "skip"])];
+const FLOATS: [&str; 3] = ["--timeout", "--heartbeat", "--poll"];
+
+fn choose_from(choices: &[&str]) -> String {
+    choices.iter().map(|c| util::pyrepr_str(c)).collect::<Vec<_>>().join(", ")
+}
+
+/// How argparse reads one token of a command line, given the options it knows (`--help` first).
+enum Tok {
+    /// a known option, with the value after `=` when there is one
+    Opt(String, Option<String>),
+    /// looks like an option but is none of them: an unrecognized argument
+    Unknown,
+    /// a value or a positional argument (also `-`, negative numbers and anything with a space)
+    Arg,
+    /// `--`: everything after it is positional
+    Sep,
+}
+
+fn negative_number(t: &str) -> bool {
+    let b = t.as_bytes();
+    if b.len() < 2 || b[0] != b'-' {
+        return false;
+    }
+    let r = &t[1..];
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    digits(r) || r.split_once('.').map(|(a, f)| a.bytes().all(|c| c.is_ascii_digit()) && digits(f)).unwrap_or(false)
+}
+
+fn classify(t: &str, known: &[&str]) -> std::result::Result<Tok, String> {
+    if !t.starts_with('-') || t.len() == 1 {
+        return Ok(Tok::Arg);
+    }
+    if t == "--" {
+        return Ok(Tok::Sep);
+    }
+    if t == "-h" || (t.starts_with("-h") && !t.starts_with("--")) {
+        return Ok(Tok::Opt("--help".into(), None)); // -hX: argparse runs -h first, and the help exits
+    }
+    if known.contains(&t) {
+        return Ok(Tok::Opt(t.to_string(), None));
+    }
+    let (name, inline) = match t.split_once('=') {
+        Some((n, v)) => (n, Some(v.to_string())),
+        None => (t, None),
+    };
+    if inline.is_some() && known.contains(&name) {
+        return Ok(Tok::Opt(name.to_string(), inline));
+    }
+    if name.starts_with("--") {
+        // argparse accepts an unambiguous prefix of a long option (allow_abbrev)
+        let m: Vec<&str> = known.iter().copied().filter(|k| k.starts_with(name)).collect();
+        if m.len() > 1 {
+            return Err(format!("ambiguous option: {t} could match {}", m.join(", ")));
+        }
+        if let Some(k) = m.first() {
+            return Ok(Tok::Opt(k.to_string(), inline));
+        }
+    }
+    if negative_number(t) || t.contains(' ') {
+        return Ok(Tok::Arg);
+    }
+    Ok(Tok::Unknown)
+}
+
+/// The parsed command line, the way argparse does it in handoffs/cli.py: an option that takes a value never takes
+/// another option as its value (`--prompt=--help` spells a literal one), `-h`/`--help` wins over whatever comes
+/// after it except a bad value, unknown options are reported after the rest was read, unambiguous prefixes of long
+/// options work. Each Err is the message of a usage error (exit 2).
 pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
     let hoisted: Vec<String>;
     let argv = if argv.len() >= 2 && argv[0] == "--json" && JSON_CMDS.contains(&argv[1].as_str()) {
@@ -165,78 +240,113 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
         rest: vec![],
         help,
     };
-    let Some(cmd) = argv.first() else { return Err("the following arguments are required: cmd".into()) };
-    if cmd == "-h" || cmd == "--help" {
-        return Ok(new("", true));
-    }
-    let Some((pos_names, valued, flags, remainder)) = spec(cmd) else {
-        return Err(format!("argument cmd: invalid choice: {}", util::pyrepr_str(cmd)));
-    };
-    let mut a = new(cmd, false);
-    let mut i = 1;
-    let required_pos = pos_names.iter().filter(|p| !p.ends_with('?')).count();
+    // the top level knows only --help; anything else that looks like an option before the command is unrecognized
+    let mut extras: Vec<String> = vec![];
+    let mut i = 0;
     while i < argv.len() {
-        let t = &argv[i];
-        if t == "-h" || t == "--help" {
-            // like argparse: the help wins over everything before it, but not inside the agent's own arguments
-            return Ok(new(cmd, true));
-        }
-        if remainder && a.pos.len() >= required_pos && (t == "--" || !t.starts_with("--")) {
-            a.rest = argv[i..].to_vec();
-            break;
-        }
-        if let Some(stripped) = t.strip_prefix("--").filter(|s| !s.is_empty()) {
-            let (name, inline) = match stripped.split_once('=') {
-                Some((n, v)) => (format!("--{n}"), Some(v.to_string())),
-                None => (t.clone(), None),
-            };
-            if valued.contains(&name.as_str()) {
-                let v = match inline {
-                    Some(v) => v,
-                    None => {
-                        i += 1;
-                        argv.get(i).cloned().ok_or(format!("argument {name}: expected one argument"))?
-                    }
-                };
-                a.opts.insert(name, v);
-            } else if flags.contains(&name.as_str()) && inline.is_none() {
-                a.flags.insert(name);
-            } else {
-                return Err(format!("unrecognized arguments: {t}"));
-            }
-        } else {
-            if a.pos.len() >= pos_names.len() {
-                return Err(format!("unrecognized arguments: {t}"));
-            }
-            a.pos.push(t.clone());
+        match classify(&argv[i], &["--help"])? {
+            Tok::Opt(..) => return Ok(new("", true)),
+            Tok::Unknown => extras.push(argv[i].clone()),
+            Tok::Sep => {}
+            Tok::Arg => break,
         }
         i += 1;
     }
-    if a.pos.len() < required_pos {
-        let missing: Vec<&str> = pos_names[a.pos.len()..required_pos].to_vec();
+    let Some(cmd) = argv.get(i) else { return Err("the following arguments are required: <command>".into()) };
+    let Some((pos_names, valued, flags, remainder)) = spec(cmd) else {
+        return Err(format!(
+            "argument <command>: invalid choice: {} (choose from {})",
+            util::pyrepr_str(cmd),
+            choose_from(&help::COMMANDS)
+        ));
+    };
+    let known: Vec<&str> = ["--help"].iter().chain(valued).chain(flags).copied().collect();
+    let argv = &argv[i + 1..];
+    // like argparse, every token before `--` is classified first: an ambiguous prefix fails before anything else
+    let sep = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
+    let toks = argv[..sep].iter().map(|t| classify(t, &known)).collect::<std::result::Result<Vec<Tok>, String>>()?;
+    let tok = |j: usize| {
+        if j < sep {
+            &toks[j]
+        } else if j == sep {
+            &Tok::Sep
+        } else {
+            &Tok::Arg
+        }
+    };
+    let mut a = new(cmd, false);
+    let required_pos = pos_names.iter().filter(|p| !p.ends_with('?')).count();
+    let mut positional_only = false;
+    let mut j = 0;
+    while j < argv.len() {
+        let t = &argv[j];
+        let kind = if positional_only { &Tok::Arg } else { tok(j) };
+        if remainder && a.pos.len() >= required_pos && matches!(kind, Tok::Arg | Tok::Sep) {
+            a.rest = argv[j..].to_vec();
+            break;
+        }
+        match kind {
+            Tok::Sep => positional_only = true,
+            Tok::Unknown => extras.push(t.clone()),
+            Tok::Arg => {
+                if a.pos.len() >= pos_names.len() {
+                    extras.push(t.clone());
+                } else {
+                    a.pos.push(t.clone());
+                }
+            }
+            Tok::Opt(name, inline) => {
+                if name == "--help" {
+                    // the help wins over everything before it, but not inside the agent's own arguments
+                    return Ok(new(cmd, true));
+                }
+                if valued.contains(&name.as_str()) {
+                    let v = match inline {
+                        Some(v) => v.clone(),
+                        None if j + 1 < argv.len() && matches!(tok(j + 1), Tok::Arg) => {
+                            j += 1;
+                            argv[j].clone()
+                        }
+                        None => return Err(format!("argument {name}: expected one argument")),
+                    };
+                    if let Some((_, choices)) = CHOICES.iter().find(|(k, _)| k == name) {
+                        if !choices.contains(&v.as_str()) {
+                            let (r, c) = (util::pyrepr_str(&v), choose_from(choices));
+                            return Err(format!("argument {name}: invalid choice: {r} (choose from {c})"));
+                        }
+                    }
+                    if FLOATS.contains(&name.as_str()) && v.parse::<f64>().is_err() {
+                        return Err(format!("argument {name}: invalid float value: {}", util::pyrepr_str(&v)));
+                    }
+                    a.opts.insert(name.clone(), v);
+                } else if let Some(v) = inline {
+                    return Err(format!("argument {name}: ignored explicit argument {}", util::pyrepr_str(v)));
+                } else {
+                    a.flags.insert(name.clone());
+                }
+            }
+        }
+        j += 1;
+    }
+    let mut missing: Vec<&str> = pos_names[a.pos.len().min(required_pos)..required_pos].to_vec();
+    for (c, k) in [("start", "--brief"), ("adopt", "--attempt")] {
+        if cmd == c && a.opt(k).is_none() {
+            missing.push(k);
+        }
+    }
+    if !missing.is_empty() {
         return Err(format!("the following arguments are required: {}", missing.join(", ")));
     }
-    if cmd == "start" && a.opt("--brief").is_none() {
-        return Err("the following arguments are required: --brief".into());
-    }
-    if cmd == "adopt" && a.opt("--attempt").is_none() {
-        return Err("the following arguments are required: --attempt".into());
-    }
-    for (k, choices) in [("--exit-on", &["done", "actionable"][..]), ("--blocked", &["auto", "print", "skip"][..])] {
-        if let Some(v) = a.opt(k) {
-            if !choices.contains(&v) {
-                return Err(format!("argument {k}: invalid choice: {}", util::pyrepr_str(v)));
-            }
-        }
-    }
-    for k in ["--timeout", "--heartbeat", "--poll"] {
-        if let Some(v) = a.opt(k) {
-            if v.parse::<f64>().is_err() {
-                return Err(format!("argument {k}: invalid float value: {}", util::pyrepr_str(v)));
-            }
-        }
+    if !extras.is_empty() {
+        return Err(format!("unrecognized arguments: {}", extras.join(" ")));
     }
     Ok(a)
+}
+
+/// `--json` among the arguments before `--` (after it they belong to the agent): a usage error is then also one
+/// JSON object on stdout.
+fn json_requested(argv: &[String]) -> bool {
+    argv.iter().take_while(|t| *t != "--").any(|t| t == "--json")
 }
 
 fn main() {
@@ -248,11 +358,22 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = match parse(&argv) {
         Ok(a) => a,
-        Err(e) => std::process::exit(usage_error(&e)),
+        Err(e) => {
+            let code = usage_error(&e);
+            if json_requested(&argv) {
+                println!("{}", dumps(&error_envelope("usage_error", &e)));
+            }
+            std::process::exit(code);
+        }
     };
     if args.help {
         // before any state, Herdr or ledger access
-        print!("{}", help::command(&args.cmd).unwrap_or(help::TOP));
+        let text = match args.cmd.as_str() {
+            "" => help::TOP,
+            "debug" => DEBUG_HELP,
+            c => help::command(c).unwrap_or(help::TOP),
+        };
+        print!("{text}");
         std::process::exit(0);
     }
     if args.cmd == "hook" {
@@ -270,8 +391,9 @@ fn main() {
         // inside the agent's own hook: no ledger, at most one socket report per token
         std::process::exit(live::main());
     }
-    let (herdr, ledger) = (Herdr::new(), Ledger::new());
-    let code = match dispatch(&args, &herdr, &ledger) {
+    // an unusable state directory or an unreadable ledger is a ledger_failed error, never an empty ledger (where
+    // every lookup would be a false "not found")
+    let code = match Ledger::open().and_then(|ledger| dispatch(&args, &Herdr::new(), &ledger)) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("handoffs {}: {e}", args.cmd);
@@ -528,5 +650,75 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
         }
         "debug" => debug::main(&a.pos[0], &a.rest),
         _ => Ok(2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(args: &[&str]) -> std::result::Result<Args, String> {
+        parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn an_option_never_takes_an_option_as_its_value() {
+        // as argparse: a missing value, not a prompt or a brief named "--help" (nothing may start)
+        for args in [
+            &["start", "--brief", "b", "--prompt", "--help"][..],
+            &["start", "--brief", "--help"],
+            &["start", "--brief", "-h"],
+            &["start", "--brief", "b", "--prompt", "-x"],
+            &["watch", "A", "--timeout", "--json"],
+            &["start", "--brief", "b", "--prompt", "--"],
+        ] {
+            let e = p(args).err().unwrap_or_else(|| panic!("{args:?} parsed"));
+            assert!(e.ends_with(": expected one argument"), "{args:?}: {e}");
+        }
+        let a = p(&["start", "--brief", "b", "--prompt=--help"]).unwrap();
+        assert_eq!((a.help, a.opt("--prompt")), (false, Some("--help")));
+        for v in ["-5", "-", "-x y"] {
+            assert_eq!(p(&["start", "--brief", "b", "--prompt", v]).unwrap().opt("--prompt"), Some(v));
+        }
+    }
+
+    #[test]
+    fn help_wins_like_argparse() {
+        for args in [
+            &["--json", "--help"][..],
+            &["watch", "--bogus", "--help"],
+            &["start", "--he"],
+            &["-x", "-h"],
+            &["watch", "--help", "--exit-on", "never"],
+        ] {
+            assert!(p(args).map(|a| a.help).unwrap_or(false), "{args:?}");
+        }
+        // a bad value before the help is still an error; so is an ambiguous prefix; agent arguments are not ours
+        assert!(p(&["watch", "--exit-on", "never", "--help"]).is_err());
+        assert_eq!(p(&["watch", "A", "--h"]).err().unwrap(), "ambiguous option: --h could match --help, --heartbeat");
+        assert_eq!(p(&["start", "--brief", "b", "--", "--help"]).unwrap().rest, ["--", "--help"]);
+        assert_eq!(p(&["start", "--brief", "b", "x", "--help"]).unwrap().rest, ["x", "--help"]);
+    }
+
+    #[test]
+    fn usage_errors_read_like_argparse() {
+        assert_eq!(p(&["watch", "A", "--bogus", "x"]).err().unwrap(), "unrecognized arguments: --bogus x");
+        assert_eq!(p(&["close", "--json"]).err().unwrap(), "unrecognized arguments: --json");
+        assert_eq!(p(&["adopt"]).err().unwrap(), "the following arguments are required: target, --attempt");
+        assert_eq!(p(&["watch", "A", "--json=1"]).err().unwrap(), "argument --json: ignored explicit argument '1'");
+        assert_eq!(p(&["--json"]).err().unwrap(), "the following arguments are required: <command>");
+        assert!(p(&["bogus"])
+            .err()
+            .unwrap()
+            .starts_with("argument <command>: invalid choice: 'bogus' (choose from 'start'"));
+        assert_eq!(p(&["watch", "A", "--tim", "1"]).unwrap().opt("--timeout"), Some("1"));
+        assert_eq!(p(&["watch", "--", "A"]).unwrap().pos, ["A"]);
+    }
+
+    #[test]
+    fn json_is_requested_only_before_the_agent_arguments() {
+        let j = |args: &[&str]| json_requested(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(j(&["watch", "--json"]) && j(&["--json", "bogus"]));
+        assert!(!j(&["start", "--brief", "b", "--", "--json"]) && !j(&["watch", "--json=1"]));
     }
 }

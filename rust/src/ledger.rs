@@ -80,6 +80,28 @@ impl Ledger {
         Ledger::at(paths::state_dir().join(FILENAME))
     }
 
+    /// The ledger of a CLI command, checked: an error when the state directory cannot be created or the ledger
+    /// exists but cannot be read (a missing ledger is an empty one). Ledger::new() alone reads such a ledger as empty.
+    pub fn open() -> Result<Ledger> {
+        let reason = crate::util::os_reason;
+        let dir = paths::try_state_dir().map_err(|e| {
+            Error::Ledger(format!("cannot use the state directory {}: {}", paths::state_path().display(), reason(&e)))
+        })?;
+        let led = Ledger::at(dir.join(FILENAME));
+        let readable = match std::fs::File::open(&led.path) {
+            // File::open succeeds on a directory, open(2) for reading in Python does not
+            Ok(f) if f.metadata().map(|m| m.is_dir()).unwrap_or(false) => {
+                Err(std::io::Error::from_raw_os_error(libc::EISDIR))
+            }
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        readable
+            .map_err(|e| Error::Ledger(format!("cannot read the ledger {}: {}", led.path.display(), reason(&e))))?;
+        Ok(led)
+    }
+
     pub fn at(path: PathBuf) -> Ledger {
         Ledger { path, stats: RefCell::new(fresh_stats()), depth: Cell::new(0), lock_fd: RefCell::new(None) }
     }
@@ -249,9 +271,17 @@ impl Ledger {
 
     /// attempt -> folded view, oldest first (see handoffs/ledger.py Ledger.entries).
     pub fn entries(&self) -> Vec<(String, Value)> {
+        self.entries_until(None)
+    }
+
+    /// entries() as they were after the record `until` (every record when None).
+    pub fn entries_until(&self, until: Option<i64>) -> Vec<(String, Value)> {
         let mut out: Vec<(String, Value)> = vec![];
         let mut idx: std::collections::HashMap<String, usize> = Default::default();
         for r in self.records() {
+            if until.is_some_and(|u| g(&r, "seq").as_i64().unwrap_or(0) > u) {
+                continue;
+            }
             let a = attempt_key(&r);
             let ev = g(&r, "event").as_str().unwrap_or("");
             let seq = g(&r, "seq").clone();
@@ -356,7 +386,12 @@ impl Ledger {
     }
 
     pub fn entry(&self, attempt: &str) -> Option<Value> {
-        self.entries().into_iter().find(|(a, _)| a == attempt).map(|(_, e)| e)
+        self.entry_until(attempt, None)
+    }
+
+    /// The entry of `attempt` as it was after the record `until`: the hand-off a watch result describes.
+    pub fn entry_until(&self, attempt: &str, until: Option<i64>) -> Option<Value> {
+        self.entries_until(until).into_iter().find(|(a, _)| a == attempt).map(|(_, e)| e)
     }
 
     pub fn open_entries(&self) -> Vec<Value> {

@@ -115,14 +115,15 @@ def run(key, exit_on="done", blocked="auto", heartbeat=None, poll=10, timeout_s=
         if record is not None:
             record["error"] = {"code": "not_found", "message": msg}
         return 1
-    attempt = entry["attempt"]
-    code = _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg, out, clock)
+    code, snapshot = _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg, out, clock)
     if record is not None:
-        record.update(final(ledger.entry(attempt) or entry, code))
+        record.update(final(snapshot, code))
     return code
 
 
 def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg, out, clock):
+    """(exit code, the entry that decided it). The entry is never read again after the decision: a record another
+    process appends in between must not pair this exit code with a later phase."""
     attempt = entry["attempt"]
     print_blocked = blocked == "print" or (blocked == "auto" and not plugin_enabled(herdr))
     if heartbeat:
@@ -133,10 +134,11 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
     # the current phase is printed once if it is already actionable; then every new transition
     seen = entry["phase_seq"] - 1 if entry["phase"] in assess.ACTIONABLE else entry["last_seq"]
     start = clock()
-    state = {"code": None}
+    state = {"code": None, "entry": None, "snapshot": None}
 
     def on_step(res):
         nonlocal seen
+        state["entry"] = res.get("entry")
         for r in ledger.since(attempt, seen):
             seen = r["seq"]
             if r["event"] != "phase" and r["event"] != "prompted":
@@ -146,16 +148,14 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
             if phase not in assess.ACTIONABLE or (phase == "needs_user" and not print_blocked):
                 continue
             print(line({**e, "ack_state": r.get("ack_state")}, phase, r.get("detail")), file=out, flush=True)
-            if phase == "completed":
-                state["code"] = 0
-            elif phase == "gone":
-                state["code"] = 1
-            elif exit_on == "actionable" or phase == "limited":
-                state["code"] = 2
+            code = 0 if phase == "completed" else 1 if phase == "gone" else 2 if (
+                exit_on == "actionable" or phase == "limited") else None
+            if code is not None:
+                state["code"], state["snapshot"] = code, ledger.entry(attempt, until=r["seq"]) or e
         if state["code"] is None and timeout_s and clock() - start >= timeout_s:
             e = res.get("entry") or entry
             print(f"TIMEOUT {e.get('name')} {attempt} still {e.get('phase')}", file=out, flush=True)
-            state["code"] = 3
+            state["code"], state["snapshot"] = 3, e
         if state["code"] is not None:
             raise _Stop()
 
@@ -165,19 +165,19 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
         # window still bounds it
         last = obs.run(wake=wake, on_step=on_step, max_s=timeout_s if timeout_s else float("inf"))
     except _Stop:
-        return state["code"]
+        return state["code"], state["snapshot"]
     finally:
         if wake and wake.gen is not None:
             wake.gen.close()
-    e = ledger.entry(attempt) or {}
+    e = state["entry"] or entry     # the entry of the observer's last step: the one `last` is the phase of
     if e.get("closed") or last == "closed":
-        return 1
+        return 1, e
     if last in STOP:
-        return {"completed": 0, "gone": 1}.get(last, 2)
+        return {"completed": 0, "gone": 1}.get(last, 2), e
     if last in FOLLOWUP:
-        return 2
+        return 2, e
     print(f"TIMEOUT {e.get('name')} {attempt} still {last}", file=out, flush=True)
-    return 3
+    return 3, e
 
 
 class _Stop(Exception):

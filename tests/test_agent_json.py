@@ -155,6 +155,49 @@ class Scenarios(ControlBase):
         self.assertTrue(q.stdout.startswith("ERROR no hand-off 'NOPE-20261107.a1'"), q.stdout)
         return [d]
 
+    def sc_watch_gone(self):
+        self.assertEqual(self.start().returncode, 0)
+        self.fake(lambda st: st["agents"].pop("w1:p5"))
+        self.hook(kind="pane_closed")
+        p = self.h("watch", A, "--json", "--timeout", "10")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        d = self.one_json(p)
+        self.assertEqual((d["ok"], d["result"]["outcome"], d["result"]["phase"]), (True, "gone", "gone"))
+        self.assertIn("GONE", p.stderr)
+        return [d]
+
+    def sc_watch_closed(self):
+        self.complete()
+        self.assertEqual(self.h("close", "--yes").returncode, 0)
+        p = self.h("watch", A, "--json", "--timeout", "10")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        d = self.one_json(p)
+        self.assertEqual((d["ok"], d["result"]["outcome"], d["result"]["phase"]), (True, "closed", "closed"))
+        return [d]
+
+    # ---- an unusable state directory or ledger: an error object, never a traceback or a false not_found -----------
+
+    def sc_unusable_ledger(self):
+        out = []
+        blocker = self.tmp / "a-file"
+        blocker.write_text("")
+        led_dir = self.tmp / "led-dir"
+        (led_dir / "handoffs-ledger.v1.jsonl").mkdir(parents=True)
+        for state, args in ((self.tmp / "a-file" / "state", ["watch", A, "--json"]),   # under a regular file
+                            (blocker, ["prompt", A, "--json"]),                       # the directory is a file
+                            (led_dir, ["--json", "watch", A]),                        # the ledger is a directory
+                            (led_dir, ["start", "--brief", str(self.brief), "--json"])):
+            self.env["HANDOFFS_STATE_DIR"] = str(state)
+            p = self.h(*args)
+            self.assertEqual(p.returncode, 1, (args, p.stderr))
+            self.assertNotIn("Traceback", p.stderr)
+            d = self.one_json(p)
+            self.assertEqual((d["ok"], d["error"]["code"]), (False, "ledger_failed"), d)
+            self.assertRegex(d["error"]["message"], r"^cannot (use the state directory|read the ledger) <tmp>/")
+            out.append(d)
+        self.assertEqual(self.fake()["calls"], [], "Herdr was called with an unusable ledger")
+        return out
+
     # ---- start popup ------------------------------------------------------------------------------------------------
 
     def sc_start_popup_reads_briefs_dir(self):
@@ -171,7 +214,8 @@ class Scenarios(ControlBase):
 
     def sc_help_and_usage_errors(self):
         for args in (["--help"], ["-h"], ["start", "--help"], ["watch", "-h"], ["prompt", "--help"],
-                     ["start", "--brief", "x", "--help"]):
+                     ["start", "--brief", "x", "--help"], ["--json", "--help"], ["watch", "--bogus", "--help"],
+                     ["start", "--brief", "x", "--bogus", "--help"], ["start", "--he"]):
             p = self.h(*args)
             self.assertEqual(p.returncode, 0, (args, p.stderr))
             self.assertTrue(p.stdout.startswith("usage: handoffs"), (args, p.stdout))
@@ -179,13 +223,45 @@ class Scenarios(ControlBase):
         self.assertIn("exit codes", self.h("--help").stdout)
         self.assertFalse((self.tmp / "state").exists(), "--help created the state directory")
         self.assertEqual(self.fake()["calls"], [], "--help called Herdr")
-        for args in (["watch"], ["watch", A, "--json", "--bogus"], ["bogus", "--help"], ["prompt", A, "--yes"],
-                     ["watch", A, "--exit-on", "never"]):
+        for args in (["watch"], ["bogus", "--help"], ["prompt", A, "--yes"], ["watch", A, "--exit-on", "never"],
+                     ["start", "--brief", "--help"], ["watch", A, "--h"], ["start", "--", "--json"]):
             p = self.h(*args)
             self.assertEqual(p.returncode, 2, args)
             self.assertEqual(p.stdout, "", args)
             self.assertIn("error:", p.stderr, args)
-        return []
+        # with --json (before or after the command, never after `--`): also one error object on stdout
+        out = []
+        for args in (["watch", "--json"], ["watch", A, "--json", "--bogus"], ["--json", "watch", A, "--exit-on", "x"],
+                     ["--json", "bogus"], ["close", "--json"], ["watch", A, "--timeout", "x", "--json"],
+                     ["start", "--brief", str(self.brief), "--prompt", "--help", "--json"],
+                     ["start", "--json", "--brief", str(self.brief), "--prompt", "-x"],
+                     ["adopt", "--json"]):
+            p = self.h(*args)
+            self.assertEqual(p.returncode, 2, args)
+            d = self.one_json(p)
+            self.assertEqual((d["ok"], d["error"]["code"]), (False, "usage_error"), args)
+            self.assertIn(f"error: {d['error']['message']}", self.norm(p.stderr), args)
+            out.append(d)
+        self.assertFalse((self.tmp / "state").exists(), "a usage error created the state directory")
+        self.assertEqual(self.fake()["calls"], [], "a usage error called Herdr")
+        return out
+
+    def sc_option_never_takes_an_option_as_its_value(self):
+        # `--prompt --help` is a missing value (exit 2, nothing started), not a prompt; `--prompt=--help` is one
+        p = self.h("start", "--brief", str(self.brief), "--kind", "claude", "--cwd", "/w", "--prompt", "--help")
+        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+        self.assertIn("argument --prompt: expected one argument", p.stderr)
+        self.assertEqual(self.fake()["calls"], [])
+        self.assertFalse((self.tmp / "state").exists())
+        q = self.h("start", "--brief", str(self.brief), "--kind", "claude", "--cwd", "/w", "--prompt=--help",
+                   "--dry-run", "--json")
+        self.assertEqual(q.returncode, 0, q.stderr)
+        d = self.one_json(q)
+        self.assertEqual(d["result"]["plan"]["prompt"], "--help")
+        self.assertEqual(self.calls("tab", "create"), [])
+        r = self.h("start", "--brief", str(self.brief), "--cwd", "/w", "--prompt", "-5", "--dry-run", "--json")
+        self.assertEqual(self.one_json(r)["result"]["plan"]["prompt"], "-5")    # a negative number is a value
+        return [d["result"]["plan"]["prompt"]]
 
 
 SCENARIOS = sorted(n for n in dir(Scenarios) if n.startswith("sc_"))

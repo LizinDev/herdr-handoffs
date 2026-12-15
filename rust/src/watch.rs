@@ -152,14 +152,23 @@ pub fn run(key: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger, record: Option<&
         return Ok(1);
     };
     let attempt = pystr(g(&entry, "attempt"));
-    let code = follow(&entry, &attempt, o, herdr, ledger, &say)?;
+    let (code, snapshot) = follow(&entry, &attempt, o, herdr, ledger, &say)?;
     if let Some(r) = record {
-        *r = final_record(&ledger.entry(&attempt).unwrap_or_else(|| entry.clone()), code);
+        *r = final_record(&snapshot, code);
     }
     Ok(code)
 }
 
-fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger, say: &dyn Fn(String)) -> Result<i32> {
+/// (exit code, the entry that decided it). The entry is never read again after the decision: a record another
+/// process appends in between must not pair this exit code with a later phase.
+fn follow(
+    entry: &Value,
+    attempt: &str,
+    o: &Opts,
+    herdr: &Herdr,
+    ledger: &Ledger,
+    say: &dyn Fn(String),
+) -> Result<(i32, Value)> {
     let entry = entry.clone();
     let attempt = attempt.to_string();
     let mut cfg = paths::config();
@@ -179,8 +188,11 @@ fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger
     };
     let start = Instant::now();
     let mut code: Option<i32> = None;
+    let mut snapshot: Option<Value> = None;
+    let mut last_entry: Option<Value> = None;
     let timeout_s = o.timeout.filter(|t| *t != 0.0);
     let mut on_step = |res: &crate::observer::StepResult| -> bool {
+        last_entry = res.entry.clone();
         for r in ledger.since(&attempt, seen) {
             seen = g(&r, "seq").as_i64().unwrap_or(seen);
             let ev = g(&r, "event").as_str().unwrap_or("");
@@ -192,14 +204,18 @@ fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger
             if !ACTIONABLE.contains(&phase.as_str()) || (phase == "needs_user" && !print_blocked) {
                 continue;
             }
+            let snap = ledger.entry_until(&attempt, g(&r, "seq").as_i64());
+            let snap = snap.unwrap_or_else(|| e.clone());
             e["ack_state"] = g(&r, "ack_state").clone();
             say(line(&e, &phase, g(&r, "detail")));
-            if phase == "completed" {
-                code = Some(0);
-            } else if phase == "gone" {
-                code = Some(1);
-            } else if o.exit_on == "actionable" || phase == "limited" {
-                code = Some(2);
+            let c = match phase.as_str() {
+                "completed" => Some(0),
+                "gone" => Some(1),
+                _ if o.exit_on == "actionable" || phase == "limited" => Some(2),
+                _ => None,
+            };
+            if c.is_some() {
+                (code, snapshot) = (c, Some(snap));
             }
         }
         if code.is_none() {
@@ -207,7 +223,7 @@ fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger
                 if start.elapsed().as_secs_f64() >= t {
                     let e = res.entry.clone().unwrap_or_else(|| entry.clone());
                     say(format!("TIMEOUT {} {attempt} still {}", pystr(g(&e, "name")), pystr(g(&e, "phase"))));
-                    code = Some(3);
+                    (code, snapshot) = (Some(3), Some(e));
                 }
             }
         }
@@ -227,24 +243,60 @@ fn follow(entry: &Value, attempt: &str, o: &Opts, herdr: &Herdr, ledger: &Ledger
         };
         obs.run(wake, false, Some(max_s), Some(&mut on_step))?
     };
-    if let Some(c) = code {
-        return Ok(c);
+    if let (Some(c), Some(snap)) = (code, snapshot) {
+        return Ok((c, snap));
     }
-    let e = ledger.entry(&attempt).unwrap_or(json!({}));
+    // the entry of the observer's last step: the one `last` is the phase of
+    let e = last_entry.unwrap_or(entry);
     let last = last.unwrap_or_default();
     if truthy(g(&e, "closed")) || last == "closed" {
-        return Ok(1);
+        return Ok((1, e));
     }
     if STOP.contains(&last.as_str()) {
-        return Ok(match last.as_str() {
+        let c = match last.as_str() {
             "completed" => 0,
             "gone" => 1,
             _ => 2,
-        });
+        };
+        return Ok((c, e));
     }
     if FOLLOWUP.contains(&last.as_str()) {
-        return Ok(2);
+        return Ok((2, e));
     }
     say(format!("TIMEOUT {} {attempt} still {last}", pystr(g(&e, "name"))));
-    Ok(3)
+    Ok((3, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_result_describes_the_record_that_ended_the_watch() {
+        // watch --json: the exit decision is taken on the no_ack record (seq 3); a completion another process records
+        // before the result is written (seq 4) must not end up in it
+        let dir = std::env::temp_dir().join(format!("handoffs-watch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ledger.jsonl");
+        let a = "X-20261107.a1";
+        let recs = [
+            json!({"schema": 1, "seq": 1, "ts": "2026-11-07T10:00:00.000+00:00", "event": "created", "attempt": a,
+                   "name": "cl-x", "pane_id": "w1:p5"}),
+            json!({"schema": 1, "seq": 2, "ts": "2026-11-07T10:00:01.000+00:00", "event": "prompted", "attempt": a}),
+            json!({"schema": 1, "seq": 3, "ts": "2026-11-07T10:01:00.000+00:00", "event": "phase", "attempt": a,
+                   "phase": "no_ack", "detail": "Which branch?"}),
+            json!({"schema": 1, "seq": 4, "ts": "2026-11-07T10:01:01.000+00:00", "event": "phase", "attempt": a,
+                   "phase": "completed", "detail": "raced"}),
+        ];
+        std::fs::write(&path, recs.iter().map(|r| r.to_string() + "\n").collect::<String>()).unwrap();
+        let ledger = Ledger::at(path);
+        let snap = ledger.entry_until(a, Some(3)).unwrap();
+        let r = final_record(&snap, 2);
+        assert_eq!(
+            (r["outcome"].as_str(), r["phase"].as_str(), r["detail"].as_str()),
+            (Some("actionable"), Some("no_ack"), Some("Which branch?"))
+        );
+        assert_eq!(ledger.entry(a).unwrap()["phase"], "completed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

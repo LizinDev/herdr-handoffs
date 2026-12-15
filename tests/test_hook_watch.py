@@ -121,6 +121,26 @@ class Watch(Case):
         self.assertEqual(lines[0].split()[1], "NO_ACK")
         self.assertIn("Which branch?", lines[0])
 
+    def test_json_result_is_the_entry_that_ended_the_watch(self):
+        # Another process records completed right after the NO_ACK that ends `--exit-on actionable`: the result keeps
+        # the phase that gave exit code 2 (never "actionable" with phase "completed").
+        self.handoff()
+        since = self.ledger.since
+
+        def racing_since(attempt, seq):
+            recs = since(attempt, seq)
+            if any(r.get("phase") == "no_ack" for r in recs):
+                self.ledger.append("phase", attempt, phase="completed", detail="raced", source={"kind": "test"})
+            return recs
+        self.ledger.since = racing_since
+        rec = {}
+        code, lines = self.drive([(0.1, lambda: self.reply("Which branch?")), (0.0, "idle")], exit_on="actionable",
+                                 record=rec)
+        self.assertEqual((code, lines[0].split()[1]), (2, "NO_ACK"))
+        self.assertEqual(self.ledger.entry(A)["phase"], "completed")
+        self.assertEqual((rec["outcome"], rec["phase"]), ("actionable", "no_ack"))
+        self.assertIn("Which branch?", rec["detail"])
+
     def test_gone_after_the_tab_closes(self):
         self.handoff()
         code, lines = self.drive([(0.1, None)])

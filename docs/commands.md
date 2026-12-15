@@ -16,6 +16,16 @@ from your `PATH`.
 Both builds print help without reading the ledger or calling Herdr. The native build's help text is generated from
 the Python parser (`tools/gen_help.py`), so both builds list the same options.
 
+Both builds read the command line the way Python's `argparse` does:
+
+- An option that takes a value never takes another option as its value. `--prompt --help` is a usage error
+  (`argument --prompt: expected one argument`), and nothing starts. Write `--prompt=--help` for a value that starts
+  with `-`. Negative numbers (`-5`), a lone `-` and values with a space are taken as values.
+- `-h` or `--help` prints the help even after an unknown option (`handoffs watch --bogus --help`), but not after a
+  bad value (`--exit-on never --help` is a usage error) and not among the agent's arguments after `--`.
+- A long option may be shortened to any unambiguous prefix (`--tim 60` is `--timeout 60`). An ambiguous one
+  (`watch A --h`, which could be `--help` or `--heartbeat`) is a usage error.
+
 ## JSON output
 
 `start`, `watch` and `prompt` take `--json` and then print exactly one JSON object on stdout, on one line, also when
@@ -32,10 +42,22 @@ the command fails. `--json` may come before or after the command (`handoffs --js
 | `schema` | integer | Always `1` for this shape. |
 | `ok` | boolean | `true` when the command could do its job, including outcomes such as "not prompted" or "timeout". The exit code still tells them apart. |
 | `result` | object | Present when `ok` is `true`. Described under each command. |
-| `error.code` | string | `action_failed` (refused or bad input), `herdr_failed` (a Herdr call failed), `ledger_failed`, `not_found` (`watch` only: no such hand-off), `os_error` (Python build only). |
+| `error.code` | string | `usage_error` (bad command line, exit `2`), `action_failed` (refused or bad input), `herdr_failed` (a Herdr call failed), `ledger_failed` (the state directory cannot be created, the ledger cannot be read, or a ledger write failed), `not_found` (`watch` only: no such hand-off), `os_error` (Python build only). |
 | `error.message` | string | The same message the command prints on stderr. |
 
-A usage error (unknown option, missing argument) still exits `2` with the message on stderr and nothing on stdout.
+A usage error (unknown option, missing argument, bad value) exits `2` with the usage and the message on stderr.
+When `--json` appears before any `--`, stdout also gets one error envelope with `error.code` `usage_error`, for any
+command (`handoffs close --json` gives `unrecognized arguments: --json`). A `--json` after `--` belongs to the agent
+and is not read. Without `--json`, stdout stays empty.
+
+```json
+{"schema": 1, "ok": false, "error": {"code": "usage_error", "message": "the following arguments are required: key"}}
+```
+
+A missing ledger is an empty one. A state directory that cannot be created, or a ledger file that exists but cannot
+be read, stops every command that uses the ledger with exit `1` and `ledger_failed`, before Herdr is called. It is
+never read as an empty ledger, so `watch` cannot report a false `not_found`.
+
 `status`, `reply` and `usage` keep their own JSON shapes, described below.
 
 ## Commands for you and your agents
@@ -200,9 +222,9 @@ from a test run with `--timeout 1`:
 |---|---|---|
 | `attempt`, `name` | string | The hand-off (`name` may be `null` for an adopted pane without a name). |
 | `outcome` | string | How `watch` ended, one value per exit code: `completed` (0), `gone` or `closed` (1), `actionable` (2), `timeout` (3). |
-| `phase` | string | The hand-off's phase in the ledger at the end (see [reference.md](reference.md)). |
+| `phase` | string | The hand-off's phase when `watch` decided to end (see [reference.md](reference.md)). A phase another process records after that decision is not in the result, so `outcome` and `phase` always agree. |
 | `ack_state` | string or null | `absent` or `unknown` after a `no_ack`, else `null`. |
-| `detail` | string or null | The detail of the last phase change, or `null`. |
+| `detail` | string or null | The detail of that phase, or `null`. |
 | `timed_out` | boolean | `true` when `--timeout` ended it. |
 
 A hand-off that is not in the ledger gives exit `1` and an error envelope with `error.code` `not_found`.
@@ -344,7 +366,7 @@ When Herdr does not answer within one second, the part after the context and lim
 |---|---|
 | `0` | Success. |
 | `1` | A Herdr, ledger or input error. The message goes to stderr as `handoffs <command>: <error>`. With `--json`, `start`, `watch` and `prompt` also print an error envelope on stdout. |
-| `2` | Bad arguments (usage error), or the command-specific meaning above (`start`, `watch`). |
+| `2` | Bad arguments (usage error; with `--json`, also a `usage_error` envelope on stdout), or the command-specific meaning above (`start`, `watch`). |
 | `3` | `watch --timeout` passed. |
 
 ## Helper scripts

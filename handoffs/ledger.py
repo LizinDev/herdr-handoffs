@@ -76,6 +76,24 @@ class Ledger:
         self.path = Path(path) if path else paths.state_dir() / FILENAME
         self.stats = {"corrupt": 0, "unsupported": 0, "partial_tail": False}
 
+    @classmethod
+    def open(cls):
+        """The ledger of a CLI command, checked: LedgerError when the state directory cannot be created or the ledger
+        exists but cannot be read (a missing ledger is an empty one). Ledger() alone reads such a ledger as empty."""
+        try:
+            d = paths.state_dir()
+        except OSError as e:
+            raise LedgerError(f"cannot use the state directory {paths.state_path()}: {e.strerror or e}") from None
+        led = cls(d / FILENAME)
+        try:
+            with open(led.path, "rb"):
+                pass
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise LedgerError(f"cannot read the ledger {led.path}: {e.strerror or e}") from None
+        return led
+
     # ---- writing --------------------------------------------------------------------------------------------------
 
     @contextlib.contextmanager
@@ -179,12 +197,14 @@ class Ledger:
             out.append(r)
         return out
 
-    def entries(self):
+    def entries(self, until=None):
         """attempt -> folded view, oldest first: the created fields plus phase, detail, phase_seq, phase_ts,
         prompted_at, status, idle_since, history [(seq, ts, phase, detail)], usage, closed, last_seq, session (the
-        newest agent session Herdr reported for the pane, or None)."""
+        newest agent session Herdr reported for the pane, or None). With `until`: as it was after that record."""
         out = {}
         for r in self.records():
+            if until is not None and r["seq"] > until:
+                continue
             a = r["attempt"]
             ev = r["event"]
             if ev == "created":
@@ -227,8 +247,9 @@ class Ledger:
                 e["usage"] = {k: v for k, v in r.items() if k not in ("schema", "seq", "ts", "event", "attempt")}
         return out
 
-    def entry(self, attempt):
-        return self.entries().get(attempt)
+    def entry(self, attempt, until=None):
+        """The entry of `attempt`; with `until`, as it was after that record (the hand-off a watch result describes)."""
+        return self.entries(until).get(attempt)
 
     def open_entries(self):
         return {a: e for a, e in self.entries().items() if not e["closed"]}

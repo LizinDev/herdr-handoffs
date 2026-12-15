@@ -28,13 +28,19 @@ pub fn state_path() -> PathBuf {
 /// The plugin's private state directory, mode 0700 (ledger v1 contract).
 pub fn state_dir() -> PathBuf {
     let p = state_path();
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&p);
-    if let Ok(m) = std::fs::metadata(&p) {
-        if m.permissions().mode() & 0o077 != 0 {
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700));
-        }
-    }
+    let _ = try_state_dir();
     p
+}
+
+/// state_dir(), with the error when the directory cannot be created or made private (paths.state_dir in Python).
+pub fn try_state_dir() -> std::io::Result<PathBuf> {
+    let p = state_path();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&p)?;
+    let m = std::fs::metadata(&p)?;
+    if m.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(p)
 }
 
 /// A private subdirectory of the state dir (pending/, observers/, ...), 0700.

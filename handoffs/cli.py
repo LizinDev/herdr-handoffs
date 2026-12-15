@@ -58,6 +58,25 @@ def hoist_json(argv):
     return argv
 
 
+class UsageError(Exception):
+    """A command line the parser rejects (exit 2). Raised in place of argparse's own exit, so that main() can also
+    print the JSON error object when --json was given."""
+
+    def __init__(self, parser, message):
+        super().__init__(message)
+        self.parser = parser
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError(self, message)
+
+
+def json_requested(argv):
+    """`--json` among the arguments before `--` (after it they belong to the agent)."""
+    return "--json" in (argv[:argv.index("--")] if "--" in argv else argv)
+
+
 ERROR_CODES = ((actions.ActionError, "action_failed"), (HerdrError, "herdr_failed"), (LedgerError, "ledger_failed"),
                (OSError, "os_error"))
 
@@ -65,8 +84,7 @@ ERROR_CODES = ((actions.ActionError, "action_failed"), (HerdrError, "herdr_faile
 def parser():
     """The argument parser (the native build's --help text is generated from it: tests/test_agent_json.py)."""
     fmt = argparse.RawDescriptionHelpFormatter
-    ap = argparse.ArgumentParser(prog="handoffs", description=__doc__.splitlines()[0], formatter_class=fmt,
-                                 epilog=EXITS)
+    ap = Parser(prog="handoffs", description=__doc__.splitlines()[0], formatter_class=fmt, epilog=EXITS)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
     s = sub.add_parser("start", help="start an agent in a new tab, prompt it and record the hand-off",
                        epilog=START_EXITS)
@@ -186,15 +204,26 @@ def help_text(cmd=None):
 
 
 def main(argv=None):
-    args = parser().parse_args(hoist_json(sys.argv[1:] if argv is None else list(argv)))
+    argv = sys.argv[1:] if argv is None else list(argv)
+    try:
+        args = parser().parse_args(hoist_json(argv))
+    except UsageError as e:   # argparse's own output on stderr, and with --json one error object on stdout
+        e.parser.print_usage(sys.stderr)
+        print(f"{e.parser.prog}: error: {e}", file=sys.stderr)
+        if json_requested(argv):
+            print(json.dumps(envelope(code="usage_error", message=str(e))))
+        return 2
     if args.cmd == "agent-hook":   # inside the agent's own hook: no ledger, at most one socket report per token
         return live.main()
     if args.cmd == "statusline":   # read-only: no state directory is created
         print(board.statusline(sys.stdin.read(), pane=os.environ.get("HERDR_PANE_ID")))
         return 0
 
-    herdr, ledger = Herdr(), Ledger()
     try:
+        # an unusable state directory or an unreadable ledger is a ledger_failed error, never a traceback or an
+        # empty ledger (where every lookup would be a false "not found")
+        # (Herdr's event hook builds its own ledger, as in the native build)
+        herdr, ledger = Herdr(), None if args.cmd == "hook" else Ledger.open()
         return dispatch(args, herdr, ledger)
     except (actions.ActionError, HerdrError, LedgerError, OSError) as e:
         print(f"handoffs {args.cmd}: {e}", file=sys.stderr)
