@@ -30,7 +30,7 @@ pub fn try_single(dir: &str, key_hex: String) -> Option<Single> {
         .mode(0o600)
         .open(d.join(format!("{key_hex}.lock")))
         .ok()?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if !crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) {
         return None;
     }
     Some(Single(f))
@@ -104,7 +104,7 @@ impl<'a> Observer<'a> {
         self.ledger.locked(|| {
             let e = match self.ledger.entry(&self.attempt)? {
                 None => return Ok(entry.clone()),
-                Some(e) if !due(&e) => return Ok(e),
+                Some(e) if e["last_seq"] != entry["last_seq"] || !due(&e) => return Ok(entry.clone()),
                 Some(e) => e,
             };
             let src = source.cloned().unwrap_or_else(|| {
@@ -148,7 +148,10 @@ impl<'a> Observer<'a> {
         let facts = self.facts_for(&entry, live.as_ref())?;
         let now = now.unwrap_or_else(Ts::now);
         let (res, cur, changed) = self.ledger.locked(|| -> Result<(Eval, Value, bool)> {
-            let cur = self.ledger.entry(&self.attempt)?.unwrap_or(entry.clone());
+            let cur = self.ledger.entry(&self.attempt)?.unwrap_or(Value::Null);
+            if cur.is_null() || cur["last_seq"] != entry["last_seq"] {
+                return Ok((Eval { pending: Some("ledger changed".into()), ..Default::default() }, cur, false));
+            }
             let res = assess::evaluate(&cur, live.as_ref(), &facts, now, &self.cfg);
             if let Some(phase) = &res.phase {
                 let mut f =
@@ -176,7 +179,10 @@ impl<'a> Observer<'a> {
             display::show(self.herdr, &cur, &tr);
             display::notify(self.herdr, &self.cfg, &cur, &tr);
         }
-        Ok(StepResult { eval: res, entry: Some(cur), changed, observer: None })
+        if res.pending.as_deref() == Some("ledger changed") {
+            self.live = None;
+        }
+        Ok(StepResult { eval: res, entry: (!cur.is_null()).then_some(cur), changed, observer: None })
     }
 
     /// gather(), but the transcript is parsed again only when its mtime, the report state or the status changed.
@@ -253,7 +259,7 @@ impl<'a> Observer<'a> {
             }
             match wake.as_mut() {
                 None => {
-                    std::thread::sleep(std::time::Duration::from_secs_f64(tick.max(0.0)));
+                    std::thread::sleep(std::time::Duration::from_secs_f64(crate::util::finite_secs(tick, 0.0)));
                     event = false;
                 }
                 Some(w) => event = w(tick),

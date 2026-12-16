@@ -262,6 +262,7 @@ pub fn evaluate(entry: &Value, live: Option<&Lookup>, facts: &Facts, now: Ts, cf
     }
 
     let idle_since = parse_v(g(entry, "idle_since")).unwrap_or(now);
+    let idle_since = idle_since.max(parse_v(g(entry, "prompted_at")).unwrap_or(idle_since));
     let idle_for = now.minus(&idle_since);
     if idle_for < crate::paths::cfg_f(cfg, "settle_s", 20.0) {
         return Eval { pending: Some("settling".into()), ..out };
@@ -313,7 +314,7 @@ pub fn evaluate(entry: &Value, live: Option<&Lookup>, facts: &Facts, now: Ts, cf
             }
             if let Some((w, resets)) = transcripts::limit_hit(t, now.secs()) {
                 let when = match num(&resets) {
-                    Some(x) if truthy(&resets) => Ts::local_secs(x).strftime("%H:%M"),
+                    Some(x) if truthy(&resets) && (-62135596800.0..253402300800.0).contains(&x) => Ts::local_secs(x).strftime("%H:%M"),
                     _ => "?".into(),
                 };
                 return go(

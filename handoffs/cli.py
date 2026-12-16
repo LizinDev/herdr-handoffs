@@ -81,6 +81,20 @@ ERROR_CODES = ((actions.ActionError, "action_failed"), (HerdrError, "herdr_faile
                (OSError, "os_error"))
 
 
+def seconds(value, *, positive=False):
+    try:
+        result = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from None
+    if not paths.valid_seconds(result, positive=positive):
+        raise argparse.ArgumentTypeError("seconds outside supported range")
+    return result
+
+
+def interval(value):
+    return seconds(value, positive=True)
+
+
 def parser():
     """The argument parser (the native build's --help text is generated from it: tests/test_agent_json.py)."""
     fmt = argparse.RawDescriptionHelpFormatter
@@ -112,9 +126,9 @@ def parser():
                    help="exit when the hand-off ends (done) or after the first printed line (actionable)")
     w.add_argument("--blocked", choices=("auto", "print", "skip"), default="auto",
                    help="print NEEDS_USER lines (auto: only when the plugin is not enabled in Herdr)")
-    w.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 3)")
-    w.add_argument("--heartbeat", type=float, help="seconds between file checks (default: config tick_s)")
-    w.add_argument("--poll", type=float, default=10, help="seconds between Herdr reads without a socket (default: 10)")
+    w.add_argument("--timeout", type=seconds, help="give up after this many seconds (exit code 3)")
+    w.add_argument("--heartbeat", type=interval, help="seconds between file checks (default: config tick_s)")
+    w.add_argument("--poll", type=interval, default=10, help="seconds between Herdr reads without a socket (default: 10)")
     w.add_argument("--json", action="store_true",
                    help="print the lines on stderr and one JSON object with the final result on stdout")
     st = sub.add_parser("status", help="every agent and hand-off, as text or JSON")

@@ -6,6 +6,6 @@ set -eu
 cd "$(dirname "$0")/.."
 nix --extra-experimental-features 'nix-command flakes' build "path:$PWD#default" -o .nix-result
 install -m 0755 .nix-result/bin/handoffs bin/handoffs-native.tmp
+bin/handoffs-native.tmp debug parse status >/dev/null || { rm -f bin/handoffs-native.tmp; echo "bin/handoffs-native does not run" >&2; exit 1; }
 mv -f bin/handoffs-native.tmp bin/handoffs-native
-bin/handoffs-native debug parse status >/dev/null || { echo "bin/handoffs-native does not run" >&2; exit 1; }
 echo "bin/handoffs-native: ok"

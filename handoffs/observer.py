@@ -100,8 +100,8 @@ class Observer:
             return entry
         with self.ledger.locked():
             e = self.ledger.entry(self.attempt)
-            if e is None or not due(e):
-                return e or entry
+            if e is None or e["last_seq"] != entry["last_seq"] or not due(e):
+                return entry
             extra = {"agent_session": sess} if sess and sess != e.get("session") else {}
             self.ledger.append("status", self.attempt, status=st or e.get("status"), source=source or {
                 "kind": "herdr", "pane_id": entry.get("pane"), "state_seq": live.agent.get("state_change_seq")},
@@ -123,6 +123,9 @@ class Observer:
         now = now or self.clock()
         with self.ledger.locked():
             cur = self.ledger.entry(self.attempt)   # compare-and-set: decide on the newest entry
+            if cur is None or cur["last_seq"] != entry["last_seq"]:
+                self.live = None
+                return {"phase": None, "entry": cur, "changed": False, "pending": "ledger changed"}
             res = assess.evaluate(cur, live, facts, now, self.cfg)
             changed = False
             if res["phase"]:

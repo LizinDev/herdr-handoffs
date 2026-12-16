@@ -171,6 +171,7 @@ def evaluate(entry, live, facts, now, cfg):
         return {**out, "pending": f"status {status!r}"}
 
     idle_since = parse_ts(entry.get("idle_since")) or now
+    idle_since = max(idle_since, parse_ts(entry.get("prompted_at")) or idle_since)
     idle_for = _secs(now, idle_since) or 0
     if idle_for < cfg.get("settle_s", 20):
         return {**out, "pending": "settling"}
@@ -200,7 +201,10 @@ def evaluate(entry, live, facts, now, cfg):
             tr = {**tr, "error": None}   # a limit hit before this prompt belongs to an earlier task
         hit = transcripts.limit_hit(tr, now.timestamp())
         if hit:
-            when = dt.datetime.fromtimestamp(hit[1]).strftime("%H:%M") if hit[1] else "?"
+            try:
+                when = dt.datetime.fromtimestamp(hit[1]).strftime("%H:%M") if hit[1] else "?"
+            except (OverflowError, OSError, ValueError, TypeError):
+                when = "?"
             return go("limited", f"{hit[0]} limit, resets {when}", {**tr_src, "resets_at": hit[1]})
     if tr is None:
         return go("no_ack", "ACK unknown: no readable transcript (the screen is never ACK evidence)",

@@ -8,11 +8,11 @@ use crate::error::Result;
 use crate::herdr::{Herdr, Next, Subscription};
 use crate::ledger::Ledger;
 use crate::observer::{Observer, FOLLOWUP, STOP};
-use crate::util::{cut, g, pystr, truthy, Ts};
+use crate::util::{g, pystr, truthy, Ts};
 use crate::{paths, PLUGIN_ID};
 use serde_json::{json, Value};
 use std::io::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub fn plugin_enabled(herdr: &Herdr) -> bool {
     let Ok(Some(r)) = herdr.plugin_list(PLUGIN_ID) else { return false };
@@ -51,7 +51,7 @@ pub fn line(entry: &Value, phase: &str, detail: &Value) -> String {
         let tab = if truthy(g(entry, "tab")) { g(entry, "tab") } else { g(entry, "pane") };
         s += &format!(" (tab {})", pystr(tab));
     }
-    cut(&s, 300)
+    crate::display::clean(&s, 300)
 }
 
 /// wake(timeout) for the observer: true on a Herdr event for the pane, false on a quiet tick.
@@ -65,22 +65,25 @@ struct Events<'a> {
 impl Events<'_> {
     fn wake(&mut self, timeout: f64) -> bool {
         if self.failures >= 3 {
-            std::thread::sleep(std::time::Duration::from_secs_f64(timeout.max(0.0)));
+            std::thread::sleep(Duration::from_secs_f64(crate::util::finite_secs(timeout, 0.0)));
             return false;
         }
         if self.sub.is_none() {
             let subs = json!([{"type": "pane.agent_status_changed", "pane_id": self.pane}, {"type": "pane.closed"},
-                              {"type": "pane.exited"}]);
+                              {"type": "pane.exited"}, {"type": "tab.closed"}]);
             match self.herdr.subscribe(subs, timeout) {
                 Ok(s) => self.sub = Some(s),
                 Err(_) => {
                     self.failures += 1;
-                    std::thread::sleep(std::time::Duration::from_secs_f64(timeout.clamp(0.0, 1.0)));
+                    std::thread::sleep(Duration::from_secs_f64(crate::util::finite_secs(timeout, 0.0).min(1.0)));
                     return true; // re-read Herdr: we may have missed an event
                 }
             }
         }
+        let timeout = crate::util::finite_secs(timeout, 0.0);
+        let start = std::time::Instant::now();
         let sub = self.sub.as_mut().unwrap();
+        sub.set_timeout(timeout);
         loop {
             match sub.next() {
                 Ok(Next::Event(ev)) => {
@@ -89,6 +92,11 @@ impl Events<'_> {
                     if p.is_null() || p.as_str() == Some(&self.pane) {
                         return true;
                     }
+                    let rem = timeout - start.elapsed().as_secs_f64();
+                    if rem <= 0.0 {
+                        return false;
+                    }
+                    sub.set_timeout(rem);
                 }
                 Ok(Next::Timeout) => {
                     self.failures = 0;
@@ -190,7 +198,7 @@ fn follow(
     let mut code: Option<i32> = None;
     let mut snapshot: Option<Value> = None;
     let mut last_entry: Option<Value> = None;
-    let timeout_s = o.timeout.filter(|t| *t != 0.0);
+    let timeout_s = o.timeout;
     // a ledger read error stops the watch and is its error (never a false "not found" or a guessed phase)
     let mut failed: Option<crate::error::Error> = None;
     let mut on_step = |res: &crate::observer::StepResult| -> bool {
@@ -217,6 +225,9 @@ fn follow(
                 }
             };
             let mut e = now.unwrap_or_else(|| entry.clone());
+            if Some(seen) == entry["phase_seq"].as_i64() && res.entry.as_ref().is_some_and(|e| e["phase"] != phase) {
+                continue;
+            }
             if !ACTIONABLE.contains(&phase.as_str()) || (phase == "needs_user" && !print_blocked) {
                 continue;
             }

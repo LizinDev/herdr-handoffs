@@ -360,13 +360,13 @@ impl Ts {
     }
     /// (self - other).total_seconds()
     pub fn minus(&self, o: &Ts) -> f64 {
-        (self.us - o.us) as f64 / 1e6
+        (i128::from(self.us) - i128::from(o.us)) as f64 / 1e6
     }
     pub fn add_secs(&self, s: f64) -> Ts {
-        Ts { us: self.us + (s * 1e6).round() as i64, off: self.off }
+        Ts { us: self.us.saturating_add((s * 1e6).round() as i64), off: self.off }
     }
     fn parts(&self) -> (i64, u32, u32, u32, u32, u32, u32) {
-        let lus = self.us + self.off as i64 * 1_000_000;
+        let lus = self.us.saturating_add(self.off as i64 * 1_000_000);
         let secs = lus.div_euclid(1_000_000);
         let micro = lus.rem_euclid(1_000_000) as u32;
         let days = secs.div_euclid(86400);
@@ -473,7 +473,11 @@ pub fn parse_ts(t: &str) -> Option<Ts> {
     } else {
         (digits(&b, 4, 2)?, digits(&b, 6, 2)?, 8)
     };
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || y < 1
+        || civil_from_days(days_from_civil(y, mo as u32, d as u32)) != (y, mo as u32, d as u32)
+    {
         return None;
     }
     let (mut h, mut mi, mut sec, mut us) = (0i64, 0i64, 0i64, 0i64);
@@ -538,7 +542,7 @@ pub fn parse_ts(t: &str) -> Option<Ts> {
                     i += 2;
                 }
             }
-            if i != b.len() {
+            if i != b.len() || oh > 23 || om > 59 || os > 59 {
                 return None;
             }
             off = Some(sign * (oh * 3600 + om * 60 + os));
@@ -678,6 +682,43 @@ pub fn with(base: &Value, extra: Vec<(&str, Value)>) -> Value {
     Value::Object(m)
 }
 
+/// Clamp `secs` to a finite duration in `[lo, i32::MAX]` so `Duration::from_secs_f64` never panics.
+pub fn finite_secs(secs: f64, lo: f64) -> f64 {
+    if secs.is_finite() { secs.clamp(lo, i32::MAX as f64) } else { lo }
+}
+
+pub fn flock_retry(fd: libc::c_int, op: libc::c_int) -> bool {
+    loop {
+        if unsafe { libc::flock(fd, op) } == 0 {
+            return true;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+pub fn poll_retry(pfd: &mut libc::pollfd, timeout_ms: i32) -> io::Result<i32> {
+    let deadline = (timeout_ms > 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
+    loop {
+        let ms = match deadline {
+            Some(end) => {
+                end.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128) as i32
+            }
+            None => timeout_ms,
+        };
+        let r = unsafe { libc::poll(pfd, 1, ms) };
+        if r >= 0 {
+            return Ok(r);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
 /// HERDR_PLUGIN_CONTEXT_JSON as an object ({} when absent or not an object).
 pub fn plugin_context() -> Value {
     match loads(&std::env::var("HERDR_PLUGIN_CONTEXT_JSON").unwrap_or_default()) {
@@ -707,6 +748,12 @@ mod tests {
         assert!(parse_ts("x").is_none());
         assert_eq!(parse_ts("20261107T193000Z").unwrap().iso(), "2026-11-07T19:30:00+00:00");
         assert_eq!(parse_ts("2026-11-07T19:30:00+0300").unwrap().off, 3 * 3600);
+        assert!(parse_ts("2026-02-31T00:00:00Z").is_none());
+        assert!(parse_ts("2026-02-29T00:00:00Z").is_none());
+        assert!(parse_ts("2024-02-29T00:00:00Z").is_some());
+        assert!(parse_ts("0000-01-01T00:00:00Z").is_none());
+        assert!(parse_ts("2026-11-07T00:00:00+99:99:99").is_none());
+        assert!(parse_ts("2026-11-07T00:00:00+24:00").is_none());
     }
 
     #[test]

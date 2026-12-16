@@ -37,11 +37,11 @@ def default_name(kind, attempt):
 
 def check_plan(name, attempt, ledger, live_names):
     """The preconditions of a start, for any name (default, --name or typed in the popup)."""
-    if not NAME.match(name or ""):
+    if not NAME.fullmatch(name or ""):
         raise ActionError(f"agent name {name!r} must match [a-z][a-z0-9_-]{{0,31}}")
     if name in set(live_names or ()):
         raise ActionError(f"an agent named {name!r} is live; pick another name")
-    if not ATTEMPT.match(attempt or ""):
+    if not ATTEMPT.fullmatch(attempt or ""):
         raise ActionError(f"attempt ID {attempt!r} must match {ATTEMPT.pattern}")
     if ledger and ledger.entry(attempt):
         raise ActionError(f"attempt {attempt} is already in the ledger: attempt IDs are never reused")
@@ -86,7 +86,7 @@ def _identity(a):
 
 def start(plan, herdr, ledger=None):
     ledger = ledger or Ledger()
-    if "\n" in plan["prompt"]:
+    if "\n" in plan["prompt"] or "\r" in plan["prompt"]:
         raise ActionError("the hand-off prompt is one line")
     with ledger.locked():   # compare-and-set: nobody took the attempt or the name since the plan was made
         check_plan(plan["name"], plan["attempt"], ledger, {a.get("name") for a in herdr.agents()})
@@ -122,10 +122,11 @@ def start(plan, herdr, ledger=None):
     return {**out, "prompted": True}
 
 
-def _send(ledger, herdr, attempt, pane, text, source):
+def _send(ledger, herdr, attempt, pane, text, source, attempt_recorded=False):
     """The one prompt: intent record, send, delivery record. Caller holds the checks."""
-    with ledger.locked():
-        ledger.append("prompt_attempt", attempt, prompt_sha256=sha256(text), source=source)
+    if not attempt_recorded:
+        with ledger.locked():
+            ledger.append("prompt_attempt", attempt, prompt_sha256=sha256(text), source=source)
     herdr.agent_prompt(pane, text)
     with ledger.locked():
         ledger.append("prompted", attempt, prompt_sha256=sha256(text), source=source)
@@ -159,11 +160,13 @@ def prompt_pending(attempt, herdr, ledger=None):
         raise ActionError(f"{attempt}: live identity {_identity(a)} differs from the ledger's {want}; nothing sent")
     if a.get("agent_status") not in ("idle", "done"):
         raise ActionError(f"{attempt}: the agent is {a.get('agent_status')!r}, not ready; answer its prompt first")
+    src = {"kind": "action", "action": "prompt", "live": _identity(a)}
     with ledger.locked():
         cur = ledger.entry(attempt)
         if cur.get("prompted_at") or cur.get("prompt_attempts") or cur["phase"] != "startup_blocked":
             return {"sent": False, "reason": f"{attempt} changed while checking ({cur['phase']}); nothing sent"}
-        _send(ledger, herdr, attempt, e["pane"], text, {"kind": "action", "action": "prompt", "live": _identity(a)})
+        ledger.append("prompt_attempt", attempt, prompt_sha256=sha256(text), source=src)
+    _send(ledger, herdr, attempt, e["pane"], text, src, attempt_recorded=True)
     drop_prompt(attempt)
     display.show(herdr, ledger.entry(attempt))
     return {"sent": True}
@@ -173,7 +176,7 @@ def adopt(target, attempt, herdr, ledger=None, report=None, brief=None, since=No
     """Register a live agent the caller prompted itself. `since` (ISO) is when that prompt was sent; replies before
     it never count (default: now)."""
     ledger = ledger or Ledger()
-    if not ATTEMPT.match(attempt or ""):
+    if not ATTEMPT.fullmatch(attempt or ""):
         raise ActionError(f"attempt ID {attempt!r} must match {ATTEMPT.pattern}")
     if ledger.entry(attempt):
         raise ActionError(f"attempt {attempt} is already in the ledger")
@@ -187,6 +190,8 @@ def adopt(target, attempt, herdr, ledger=None, report=None, brief=None, since=No
                created_tab=False, adopted=True, prompt_sha256=None, created_at=now_iso(),
                source={"kind": "action", "action": "adopt"})
     with ledger.locked():
+        if ledger.entry(attempt):
+            raise ActionError(f"attempt {attempt} is already in the ledger")
         ledger.append("created", attempt, **rec)
         ledger.append("prompted", attempt, ts=since or None, prompt_sha256=None,
                       source={"kind": "action", "action": "adopt", "note": "prompted by the caller"})

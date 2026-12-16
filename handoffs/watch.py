@@ -21,7 +21,7 @@ import socket
 import sys
 import time
 
-from . import PLUGIN_ID, assess, paths
+from . import PLUGIN_ID, assess, display, paths
 from .herdr import Herdr, HerdrError
 from .ledger import Ledger
 from .observer import FOLLOWUP, STOP, Observer
@@ -51,7 +51,7 @@ def line(entry, phase, detail):
         s += f" — {detail}"
     if phase in ("needs_user", "startup_blocked"):
         s += f" (tab {entry.get('tab') or entry.get('pane')})"
-    return s[:300]
+    return display.clean(s, 300)
 
 
 class Events:
@@ -66,7 +66,7 @@ class Events:
             return False
         if self.gen is None:
             subs = [{"type": "pane.agent_status_changed", "pane_id": self.pane}, {"type": "pane.closed"},
-                    {"type": "pane.exited"}]
+                    {"type": "pane.exited"}, {"type": "tab.closed"}]
             try:
                 self.gen = self.herdr.subscribe(subs, timeout=timeout)
             except (OSError, HerdrError):
@@ -74,11 +74,20 @@ class Events:
                 time.sleep(min(timeout, 1))
                 return True   # re-read Herdr: we may have missed an event
         try:
+            deadline = time.monotonic() + timeout
+            sock = getattr(self.gen, "sock", None)
+            if sock is not None:
+                sock.settimeout(max(0.001, timeout))
             for ev in self.gen:
                 self.failures = 0
                 data = (ev or {}).get("data") or {}
                 if data.get("pane_id") in (None, self.pane):
                     return True
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return False
+                if sock is not None:
+                    sock.settimeout(max(0.001, rem))
             self.gen = None      # stream ended (server restart): resubscribe, and re-read Herdr now
             self.failures += 1
             return True
@@ -126,7 +135,7 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
     process appends in between must not pair this exit code with a later phase."""
     attempt = entry["attempt"]
     print_blocked = blocked == "print" or (blocked == "auto" and not plugin_enabled(herdr))
-    if heartbeat:
+    if heartbeat is not None:
         cfg["tick_s"] = heartbeat
     if not herdr.socket_path:
         cfg["herdr_recheck_s"] = poll
@@ -145,6 +154,8 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
                 continue
             phase = r.get("phase") or "working"
             e = ledger.entry(attempt) or entry
+            if seen == entry["phase_seq"] and state["entry"] and state["entry"]["phase"] != phase:
+                continue
             if phase not in assess.ACTIONABLE or (phase == "needs_user" and not print_blocked):
                 continue
             print(line({**e, "ack_state": r.get("ack_state")}, phase, r.get("detail")), file=out, flush=True)
@@ -152,7 +163,7 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
                 exit_on == "actionable" or phase == "limited") else None
             if code is not None:
                 state["code"], state["snapshot"] = code, ledger.entry(attempt, until=r["seq"]) or e
-        if state["code"] is None and timeout_s and clock() - start >= timeout_s:
+        if state["code"] is None and timeout_s is not None and clock() - start >= timeout_s:
             e = res.get("entry") or entry
             print(f"TIMEOUT {e.get('name')} {attempt} still {e.get('phase')}", file=out, flush=True)
             state["code"], state["snapshot"] = 3, e
@@ -163,7 +174,7 @@ def _run(entry, exit_on, blocked, heartbeat, poll, timeout_s, herdr, ledger, cfg
     try:
         # no overall cap without --timeout (a hand-off may work for hours); after no_ack/no_report the follow-up
         # window still bounds it
-        last = obs.run(wake=wake, on_step=on_step, max_s=timeout_s if timeout_s else float("inf"))
+        last = obs.run(wake=wake, on_step=on_step, max_s=timeout_s if timeout_s is not None else float("inf"))
     except _Stop:
         return state["code"], state["snapshot"]
     finally:

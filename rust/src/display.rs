@@ -4,14 +4,7 @@
 use crate::assess::{self, ACTIONABLE};
 use crate::herdr::Herdr;
 use crate::util::{cut, g, pystr, truthy};
-use regex::Regex;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
-
-fn ctrl() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new("[\\x00-\\x1f\\x7f\u{2028}\u{2029}]+").unwrap())
-}
 
 /// Canonical display vocabulary (handoffs/display.py: STATES, PHASE_STATE, LIVE_STATE, GLYPHS, SECTION).
 // States: starting working needs-you blocked limited ready done failed unknown (display.py STATES).
@@ -198,8 +191,12 @@ pub fn cut_cells(text: &str, cap: usize) -> String {
     out.trim_end().to_string()
 }
 
+pub fn plain_text(text: &str) -> std::borrow::Cow<'_, str> {
+    crate::live::ctrl_re().replace_all(text, " ")
+}
+
 pub fn clean(text: &str, cap: usize) -> String {
-    cut(ctrl().replace_all(text, " ").trim(), cap)
+    cut(plain_text(text).trim(), cap)
 }
 
 fn clean_v(v: &Value, cap: usize) -> String {

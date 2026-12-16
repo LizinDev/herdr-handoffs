@@ -137,9 +137,7 @@ class Ledger:
         except FileNotFoundError:
             return 0, True
         except OSError as e:
-            if self.strict:   # a guessed seq could repeat one already written
-                raise self._read_error(e) from None
-            return 0, True
+            raise self._read_error(e) from None
         newline = chunk.endswith(b"\n") or not chunk
         for line in reversed(chunk.splitlines()):
             try:
@@ -155,7 +153,7 @@ class Ledger:
     def append(self, event, attempt, **fields):
         if event not in EVENTS:
             raise LedgerError(f"unknown ledger event {event!r}")
-        if not ATTEMPT.match(str(attempt or "")):
+        if not ATTEMPT.fullmatch(str(attempt or "")):
             raise LedgerError(f"invalid attempt ID {attempt!r}")
         if event == "phase" and fields.get("phase") not in PHASES:
             raise LedgerError(f"unknown phase {fields.get('phase')!r}")
@@ -207,6 +205,10 @@ class Ledger:
             if r.get("schema") != SCHEMA:
                 self.stats["unsupported"] += 1
                 continue
+            if (not isinstance(r["attempt"], str) or type(r.get("seq")) is not int or
+                    not isinstance(r.get("ts"), str) or (r["event"] == "phase" and r.get("phase") not in PHASES)):
+                self.stats["corrupt"] += 1
+                continue
             out.append(r)
         return out
 
@@ -253,6 +255,7 @@ class Ledger:
             elif ev == "prompt_attempt":
                 e["prompt_attempts"] += 1
             elif ev == "prompted":
+                e.update(status=None, status_ts=None, idle_since=None)
                 e["prompted_at"] = e["prompted_at"] or r["ts"]
                 e["history"].append((r["seq"], r["ts"], "working", "prompted"))
                 e.update(phase="working", detail="prompted", phase_seq=r["seq"], phase_ts=r["ts"])
@@ -364,7 +367,7 @@ def import_v0(ledger, path=None, dry_run=False):
     plan = {}
     for n, r in recs:
         a = r["attempt"]
-        if a in have or not ATTEMPT.match(a):
+        if a in have or not ATTEMPT.fullmatch(a):
             continue
         if r["ev"] in ("start", "adopt"):
             if a in plan:

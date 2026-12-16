@@ -293,9 +293,9 @@ class Scenarios(ControlBase):
             r = self.h("start", "--brief", str(self.brief), "--cwd", "/w", "--prompt", v, "--dry-run", "--json")
             self.assertEqual(self.one_json(r)["result"]["plan"]["prompt"], v)
             prompts.append(v)
-        for v in ("-1e3", "-1."):   # a negative timeout parses (and has nothing to wait for: not_found here)
+        for v in ("-1e3", "-1."):
             w = self.h("watch", A, "--timeout", v, "--json")
-            self.assertEqual((w.returncode, self.one_json(w)["error"]["code"]), (1, "not_found"), (v, w.stderr))
+            self.assertEqual((w.returncode, self.one_json(w)["error"]["code"]), (2, "usage_error"), (v, w.stderr))
         return prompts
 
 

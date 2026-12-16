@@ -41,7 +41,7 @@ class Projection(Case):
 
     def builds(self):
         if not Path(NATIVE[0]).is_file():
-            self.skipTest("build the release binary to check both adapters")
+            return (PYTHON,)
         return (PYTHON, NATIVE)
 
     def cli(self, build, *args, payload=None, **env):
@@ -63,7 +63,7 @@ class Projection(Case):
         self.assertEqual(self.cli(PYTHON, "agent-hook", payload=event("Stop")), "")
 
         def run_child(i):
-            return self.cli(builds[i % 2], "agent-hook", payload=event("SubagentStart", agent_id=f"c{i}"))
+            return self.cli(builds[i % len(builds)], "agent-hook", payload=event("SubagentStart", agent_id=f"c{i}"))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             self.assertEqual(list(pool.map(run_child, range(12))), [""] * 12)

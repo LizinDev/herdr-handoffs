@@ -67,18 +67,26 @@ fn files_in(d: &Path, pred: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 
 // ---- locating files ----------------------------------------------------------------------------------------------
 
+fn valid_session(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', '*', '?', '[', ']'])
+}
+
+fn inside_file(path: &Path, root: &Path) -> bool {
+    path.is_file() && path.canonicalize().ok().zip(root.canonicalize().ok()).is_some_and(|(p, r)| p.starts_with(r))
+}
+
 pub fn claude_file(session: Option<&str>, cwd: Option<&str>) -> Option<PathBuf> {
-    let sid = session.filter(|s| !s.is_empty())?;
+    let sid = session.filter(|s| valid_session(s))?;
     let root = root("CLAUDE_PROJECTS", ".claude/projects");
     let name = format!("{sid}.jsonl");
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
         let slug: String = cwd.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
         let p = root.join(slug).join(&name);
-        if p.is_file() {
+        if inside_file(&p, &root) {
             return Some(p);
         }
     }
-    subdirs(&root).into_iter().map(|d| d.join(&name)).find(|p| p.exists())
+    subdirs(&root).into_iter().map(|d| d.join(&name)).find(|p| inside_file(p, &root))
 }
 
 fn rollouts(root: &Path, pred: impl Fn(&str) -> bool + Copy) -> Vec<PathBuf> {
@@ -97,17 +105,17 @@ fn rollouts(root: &Path, pred: impl Fn(&str) -> bool + Copy) -> Vec<PathBuf> {
 /// By session id; else the newest rollout whose session_meta cwd matches and that started at or after `since`.
 pub fn codex_file(session: Option<&str>, cwd: Option<&str>, since: Option<&str>) -> Option<PathBuf> {
     let root = root("CODEX_SESSIONS", ".codex/sessions");
-    if let Some(sid) = session.filter(|s| !s.is_empty()) {
+    if let Some(s) = session {
+        let sid = valid_session(s).then_some(s)?;
         let tail = format!("{sid}.jsonl");
         let hits = rollouts(&root, |n| n.starts_with("rollout-") && n.len() >= 8 + tail.len() && n.ends_with(&tail));
-        if let Some(h) = hits.last() {
-            return Some(h.clone());
-        }
+        return hits.into_iter().rev().find(|p| inside_file(p, &root));
     }
     let cwd = cwd.filter(|c| !c.is_empty())?;
     let since_dt = since.filter(|s| !s.is_empty()).and_then(crate::util::parse_ts);
     let mut all: Vec<(f64, PathBuf)> = rollouts(&root, |n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
         .into_iter()
+        .filter(|p| inside_file(p, &root))
         .map(|p| (crate::util::mtime(&p).unwrap_or(0.0), p))
         .collect();
     all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -119,10 +127,8 @@ pub fn codex_file(session: Option<&str>, cwd: Option<&str>, since: Option<&str>)
         }
         let tv = if truthy(g(pl, "timestamp")) { g(pl, "timestamp") } else { g(&meta, "timestamp") };
         let t = ts_of(tv);
-        if let (Some(s), Some(t)) = (since_dt, t) {
-            if t < s.add_secs(-120.0) {
-                continue;
-            }
+        if since.is_some_and(|s| !s.is_empty()) && !since_dt.zip(t).is_some_and(|(s, t)| s.minus(&t) <= 120.0) {
+            continue;
         }
         return Some(p);
     }
@@ -131,16 +137,14 @@ pub fn codex_file(session: Option<&str>, cwd: Option<&str>, since: Option<&str>)
 
 /// Antigravity CLI transcript by conversation id under AGY_BRAIN (~/.gemini/antigravity-cli/brain).
 pub fn agy_file(session: Option<&str>) -> Option<PathBuf> {
-    let sid = session.filter(|s| !s.is_empty())?;
-    if sid.contains('/') || sid.contains('\\') || sid == "." || sid == ".." {
-        return None;
-    }
-    let p = root("AGY_BRAIN", ".gemini/antigravity-cli/brain")
+    let sid = session.filter(|s| valid_session(s))?;
+    let root = root("AGY_BRAIN", ".gemini/antigravity-cli/brain");
+    let p = root
         .join(sid)
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl");
-    p.is_file().then_some(p)
+    inside_file(&p, &root).then_some(p)
 }
 
 // ---- reading ---------------------------------------------------------------------------------------------------

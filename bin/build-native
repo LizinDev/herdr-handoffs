@@ -5,6 +5,6 @@ set -eu
 cd "$(dirname "$0")/.."
 cargo build --release --locked --manifest-path rust/Cargo.toml
 install -m 0755 rust/target/release/handoffs bin/handoffs-native.tmp
+bin/handoffs-native.tmp debug parse status >/dev/null || { rm -f bin/handoffs-native.tmp; echo "bin/handoffs-native does not run" >&2; exit 1; }
 mv -f bin/handoffs-native.tmp bin/handoffs-native
-bin/handoffs-native debug parse status >/dev/null || { echo "bin/handoffs-native does not run" >&2; exit 1; }
 echo "bin/handoffs-native: ok"

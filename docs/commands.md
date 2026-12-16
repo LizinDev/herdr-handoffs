@@ -22,7 +22,8 @@ Both builds read the command line the way Python's `argparse` does:
   (`argument --prompt: expected one argument`), and nothing starts. Write `--prompt=--help` for a value that starts
   with `-`. A lone `-`, values with a space, and anything that starts with `-` and a digit, or with `-.` and a
   digit, are taken as values (`-5`, `-1e3`, `-1.`, `-.5`). The option's own type check still applies:
-  `--timeout -1abc` is `invalid float value`.
+  `--timeout -1abc` is `invalid float value`. Watch intervals accept finite values up to 2147483647 seconds.
+  Timeout must be nonnegative. Heartbeat and poll must be positive.
 - `-h` or `--help` prints the help even after an unknown option (`handoffs watch --bogus --help`), but not after a
   bad value (`--exit-on never --help` is a usage error) and not among the agent's arguments after `--`. The help
   takes no value: `--help=1` and `-h=1` are usage errors (`ignored explicit argument '1'`).
@@ -191,7 +192,7 @@ nothing for ordinary status changes. Run it as a background command so the deleg
 |---|---|---|
 | `--exit-on` | `done` | `done`: keep running until the hand-off ends. `actionable`: exit after the first printed line. |
 | `--blocked` | `auto` | Whether to print `NEEDS_USER`. `auto` prints it only when the plugin is not enabled in Herdr (when it is, the plugin already notifies you). |
-| `--timeout` | none | Give up after this many seconds and print `TIMEOUT`. |
+| `--timeout` | none | Use 0 for an immediate check. Give up after this many seconds and print `TIMEOUT`. |
 | `--heartbeat` | `tick_s` (2) | Seconds between file checks. |
 | `--poll` | `10` | Seconds between Herdr reads when there is no Herdr socket. |
 | `--json` | off | Print the lines on stderr and, at the end, one JSON object with the final result on stdout. |

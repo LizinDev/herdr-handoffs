@@ -339,6 +339,15 @@ pub(crate) fn parse(argv: &[String]) -> std::result::Result<Args, String> {
                     if FLOATS.contains(&name.as_str()) && v.parse::<f64>().is_err() {
                         return Err(format!("argument {name}: invalid float value: {}", util::pyrepr_str(&v)));
                     }
+                    if FLOATS.contains(&name.as_str()) {
+                        let seconds = v.parse::<f64>().unwrap();
+                        if !(0.0..=i32::MAX as f64).contains(&seconds) || (name != "--timeout" && seconds == 0.0) {
+                            return Err(format!("argument {name}: seconds outside supported range"));
+                        }
+                    }
+                    if name == "--ticks" && v.parse::<i64>().is_err() {
+                        return Err(format!("argument {name}: invalid int value: {}", util::pyrepr_str(&v)));
+                    }
                     a.opts.insert(name.clone(), v);
                 } else if let Some(v) = inline {
                     return Err(format!("argument {name}: ignored explicit argument {}", util::pyrepr_str(v)));
@@ -411,6 +420,9 @@ fn main() {
     if args.cmd == "agent-hook" {
         // inside the agent's own hook: no ledger, at most one socket report per token
         std::process::exit(live::main());
+    }
+    if args.cmd == "debug" && args.pos.first().map(String::as_str) == Some("parse") {
+        std::process::exit(debug::main("parse", &args.rest).unwrap_or(1));
     }
     // an unusable state directory or an unreadable ledger is a ledger_failed error, never an empty ledger (where
     // every lookup would be a false "not found")
@@ -638,10 +650,7 @@ fn dispatch(a: &Args, herdr: &Herdr, ledger: &Ledger) -> Result<i32> {
             if a.flag("--stop") {
                 return Ok(if spin::stop() { 0 } else { 1 });
             }
-            let ticks = match a.opt("--ticks") {
-                Some(t) => Some(t.parse::<usize>().map_err(|_| crate::error::Error::Action(format!("--ticks {t}")))?),
-                None => None,
-            };
+            let ticks = a.opt("--ticks").map(|t| t.parse::<i64>().unwrap().max(0) as usize);
             Ok(spin::run(herdr, ledger, ticks))
         }
         "jump" => {
@@ -772,9 +781,14 @@ mod tests {
         for v in ["-1e3", "-1.", "-.5", "-1", "-1.x"] {
             assert_eq!(p(&["start", "--brief", "b", "--prompt", v]).unwrap().opt("--prompt"), Some(v));
         }
-        assert_eq!(p(&["watch", "A", "--timeout", "-1e3"]).unwrap().opt("--timeout"), Some("-1e3"));
-        assert_eq!(p(&["watch", "A", "--timeout", "-1."]).unwrap().opt("--timeout"), Some("-1."));
+        assert!(p(&["watch", "A", "--timeout", "-1e3"]).is_err());
+        assert!(p(&["watch", "A", "--timeout", "-1."]).is_err());
         assert_eq!(p(&["watch", "-1e3"]).unwrap().pos, ["-1e3"]);
+        assert_eq!(
+            p(&["spinner", "--ticks", "abc"]).err().unwrap(),
+            "argument --ticks: invalid int value: 'abc'"
+        );
+        assert_eq!(p(&["spinner", "--ticks", "-1"]).unwrap().opt("--ticks"), Some("-1"));
         assert_eq!(
             p(&["watch", "A", "--timeout", "-1abc"]).err().unwrap(),
             "argument --timeout: invalid float value: '-1abc'"

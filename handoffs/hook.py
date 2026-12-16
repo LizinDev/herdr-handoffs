@@ -39,6 +39,8 @@ def _spawn(cfg, attempt, spawn):
 
 def handle_event(event, herdr=None, ledger=None, cfg=None, spawn=None):
     herdr, ledger, cfg = herdr or Herdr(), ledger or Ledger(), cfg or paths.config()
+    if not isinstance(event, dict) or not isinstance(event.get("data"), dict):
+        return None
     kind = event.get("event") or ""
     data = event.get("data") or {}
     if kind == "tab_closed":      # F-P3-1: recheck the hand-offs of that tab; nothing else reads tab events (IR-03)
@@ -73,7 +75,7 @@ def handle_event(event, herdr=None, ledger=None, cfg=None, spawn=None):
     src = {"kind": "herdr", "event": kind, "pane_id": pane, "state_seq": data.get("state_change_seq")}
     res = observer.Observer(entry["attempt"], herdr, ledger, cfg).step(read_herdr=True, source=src)
     e = res.get("entry") or entry
-    if res.get("status") in ("idle", "done") and not e["closed"] and e["phase"] not in observer.STOP:
+    if res.get("status") in ("idle", "done") and not e["closed"] and e["phase"] not in observer.STOP + assess.WAIT_FOR_PROMPT:
         res["observer"] = _spawn(cfg, e["attempt"], spawn)
     return res
 
@@ -97,7 +99,7 @@ def refresh_all(herdr=None, ledger=None, cfg=None, spawn=None):
                 titles.sync(herdr, e)
         unknown = (res.get("pending") or "").startswith("herdr unknown")
         idle = res.get("status") in ("idle", "done")
-        if (idle or unknown) and not e["closed"] and e["phase"] not in observer.STOP:
+        if (idle or unknown) and not e["closed"] and e["phase"] not in observer.STOP + assess.WAIT_FOR_PROMPT:
             res["observer"] = _spawn(cfg, e["attempt"], spawn)
         out.append({"attempt": e["attempt"], "phase": e["phase"], "changed": res.get("changed"),
                     "pending": res.get("pending"), "observer": res.get("observer", False)})

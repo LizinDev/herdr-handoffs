@@ -173,7 +173,8 @@ impl Ledger {
         });
         let size = match read {
             Ok(size) => size,
-            Err(e) => return self.unread(e).map(|()| (0, true)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, true)),
+            Err(e) => return Err(self.read_error(&e)),
         };
         let newline = chunk.is_empty() || chunk.ends_with(b"\n");
         for line in chunk.split(|&b| b == b'\n').rev() {
@@ -287,6 +288,11 @@ impl Ledger {
                 unsupported += 1;
                 continue;
             }
+            if !r["attempt"].is_string() || !r["seq"].is_i64() || !r["ts"].is_string()
+                || (r["event"] == "phase" && !r["phase"].as_str().is_some_and(|p| PHASES.contains(&p))) {
+                corrupt += 1;
+                continue;
+            }
             out.push(r);
         }
         stats["corrupt"] = json!(corrupt);
@@ -385,6 +391,9 @@ impl Ledger {
                     e["prompt_attempts"] = json!(n + 1);
                 }
                 "prompted" => {
+                    for k in ["status", "status_ts", "idle_since"] {
+                        e[k] = Value::Null;
+                    }
                     if !crate::util::truthy(&e["prompted_at"]) {
                         e["prompted_at"] = ts.clone();
                     }
@@ -703,6 +712,7 @@ mod tests {
         assert!(strict.records().is_err() && strict.since("A", 0).is_err());
         // so append never guesses a seq (not called here: it would write)
         assert!(strict.tail().is_err());
+        assert!(Ledger::at(path.clone()).tail().is_err());
         // Herdr's event hook keeps its tolerant reader; a missing ledger is an empty one in both
         assert_eq!(Ledger::at(path.clone()).find("A").unwrap(), None);
         std::fs::remove_file(&path).unwrap();

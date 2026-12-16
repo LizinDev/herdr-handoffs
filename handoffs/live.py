@@ -75,7 +75,7 @@ def enabled(cfg):
 
 def _num(cfg, k):
     v = cfg.get(k, DEFAULTS[k])
-    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else DEFAULTS[k]
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 2**31 - 1 else DEFAULTS[k]
 
 
 def _s(v, cap=128):

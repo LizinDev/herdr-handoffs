@@ -76,7 +76,7 @@ pub fn handle_event(
     let e = res.entry.clone().unwrap_or(entry);
     if matches!(res.status(), Some("idle") | Some("done"))
         && !truthy(g(&e, "closed"))
-        && !assess::is(g(&e, "phase"), &STOP)
+        && !assess::is(g(&e, "phase"), &STOP) && !assess::is(g(&e, "phase"), &assess::WAIT_FOR_PROMPT)
     {
         res.observer = Some(spawn_obs(cfg, g(&e, "attempt").as_str().unwrap_or(""), spawn));
     }
@@ -104,7 +104,7 @@ pub fn refresh_all(herdr: &Herdr, ledger: &Ledger, cfg: &Value, spawn: Spawn) ->
         }
         let unknown = res.pending().starts_with("herdr unknown");
         let idle = matches!(res.status(), Some("idle") | Some("done"));
-        if (idle || unknown) && !truthy(g(&e, "closed")) && !assess::is(g(&e, "phase"), &STOP) {
+        if (idle || unknown) && !truthy(g(&e, "closed")) && !assess::is(g(&e, "phase"), &STOP) && !assess::is(g(&e, "phase"), &assess::WAIT_FOR_PROMPT) {
             res.observer = Some(spawn_obs(cfg, &attempt, spawn));
         }
         out.push(json!({"attempt": g(&e, "attempt"), "phase": g(&e, "phase"), "changed": res.changed,

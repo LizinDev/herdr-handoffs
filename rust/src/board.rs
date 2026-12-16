@@ -85,7 +85,7 @@ pub fn rows(entries: &[Value], agents: &[Value], now: Option<Ts>, lv: &Value) ->
             .cloned()
             .unwrap_or_else(|| p.clone());
         let status = g(a, "agent_status");
-        let phase = a.get("agent_status").map(|s| pystr(s).to_uppercase()).unwrap_or_default();
+        let phase = status.as_str().unwrap_or_default().to_uppercase();
         let (state, reason) = display::canonical(None, status.as_str(), None, display::live_flag(a));
         let titled = !truthy(g(a, "name")) && truthy(g(a, "terminal_title_stripped"));
         out.push(json!({"pane": p, "tab": g(a, "tab_id"), "name": name, "titled": titled, "kind": g(a, "agent"),
@@ -281,6 +281,11 @@ pub fn compose(
     }
     if rws.is_empty() {
         out.push(("  (no agents)".into(), None));
+    }
+    for (line, _) in &mut out {
+        if let std::borrow::Cow::Owned(clean) = display::plain_text(line) {
+            *line = clean;
+        }
     }
     out
 }
@@ -638,7 +643,7 @@ pub fn reply_popup(herdr: &Herdr, ledger: &Ledger) -> crate::error::Result<i32> 
             .into_iter()
             .filter(|e| assess::is(g(e, "phase"), &["completed", "no_ack", "limited"]))
             .collect();
-        target = done.last().map(|e| pystr(g(e, "pane")));
+        target = done.last().and_then(|e| g(e, "pane").as_str().filter(|p| !p.is_empty()).map(String::from));
     }
     let Some(target) = target else {
         println!("No agent focused and no finished hand-off.");
@@ -708,7 +713,7 @@ fn glob_candidates() -> Vec<String> {
                 continue;
             }
             let p = e.path();
-            if p.is_dir() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 walk(&p, out);
             } else if n.contains("BRIEF") && n.ends_with(".md") {
                 out.push(p);

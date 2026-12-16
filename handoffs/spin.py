@@ -149,9 +149,9 @@ def run(herdr, ledger, cfg_fn=paths.config, ticks=None, sleep=time.sleep, clock=
                     if fresh:
                         settle(herdr, ledger, cfg, prev - working, live)
                     err = frame(herdr, frames(cfg)[n % len(frames(cfg))], working, live)
-                    prev, fails = working, 0
                     if err is not None:
                         raise err
+                    prev, fails = working, 0
                 except (HerdrError, LedgerError, OSError, ValueError):   # a failed step
                     listed = None
                     fails += 1

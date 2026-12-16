@@ -64,37 +64,49 @@ def _ts(s):
 
 # ---- locating files -----------------------------------------------------------------------------------------------
 
+def _valid_session(s):
+    return isinstance(s, str) and bool(s) and s not in (".", "..") and not any(c in s for c in "/\\\0*?[]")
+
+
+def _inside_file(path, root):
+    try:
+        return path.is_file() and path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 def claude_file(session_id, cwd=None):
-    if not session_id:
+    if not _valid_session(session_id):
         return None
     root = _root("CLAUDE_PROJECTS", ".claude/projects")
     if cwd:   # Claude's slug: every non-alphanumeric character becomes "-"
         slug = "".join(c if c.isalnum() else "-" for c in str(cwd))
         p = root / slug / f"{session_id}.jsonl"
-        if p.is_file():
+        if _inside_file(p, root):
             return p
     hits = sorted(root.glob(f"*/{session_id}.jsonl"))
-    return hits[0] if hits else None
+    return next((p for p in hits if _inside_file(p, root)), None)
 
 
 def codex_file(session_id=None, cwd=None, since=None):
     """By session id (rollout file name ends with it); else the newest rollout whose session_meta cwd matches and
     that started at or after `since` (a hand-off's start time) [fallback: Herdr may not report Codex sessions]."""
     root = _root("CODEX_SESSIONS", ".codex/sessions")
-    if session_id:
+    if session_id is not None:
+        if not _valid_session(session_id):
+            return None
         hits = sorted(root.glob(f"*/*/*/rollout-*{session_id}.jsonl"))
-        if hits:
-            return hits[-1]
+        return next((p for p in reversed(hits) if _inside_file(p, root)), None)
     if not cwd:
         return None
     since_dt = _ts(since) if since else None
-    for p in sorted(root.glob("*/*/*/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]:
+    for p in sorted((p for p in root.glob("*/*/*/rollout-*.jsonl") if _inside_file(p, root)), key=lambda p: p.stat().st_mtime, reverse=True)[:40]:
         meta = next(_iter_json(p), {})
         pl = meta.get("payload") or {}
         if meta.get("type") != "session_meta" or str(pl.get("cwd")) != str(cwd):
             continue
         t = _ts(pl.get("timestamp") or meta.get("timestamp"))
-        if since_dt and t and t < since_dt - dt.timedelta(minutes=2):
+        if since and (not since_dt or not t or (since_dt - t).total_seconds() > 120):
             continue
         return p
     return None
@@ -102,12 +114,11 @@ def codex_file(session_id=None, cwd=None, since=None):
 
 def agy_file(session_id=None):
     """Antigravity CLI transcript by conversation id under AGY_BRAIN (~/.gemini/antigravity-cli/brain)."""
-    if not isinstance(session_id, str) or not session_id:
+    if not _valid_session(session_id):
         return None
-    if "/" in session_id or "\\" in session_id or session_id in (".", ".."):
-        return None
-    p = _root("AGY_BRAIN", ".gemini/antigravity-cli/brain") / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-    return p if p.is_file() else None
+    root = _root("AGY_BRAIN", ".gemini/antigravity-cli/brain")
+    p = root / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+    return p if _inside_file(p, root) else None
 
 
 # ---- reading ------------------------------------------------------------------------------------------------------

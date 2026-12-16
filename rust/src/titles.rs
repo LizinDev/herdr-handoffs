@@ -95,7 +95,7 @@ fn locked(attempt: &str) -> Option<Lock> {
         .mode(0o600)
         .open(lock_path(attempt))
         .ok()?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+    if !crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX) {
         return None;
     }
     Some(Lock(f))

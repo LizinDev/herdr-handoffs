@@ -102,7 +102,7 @@ fn git_re() -> &'static Regex {
     re(&R, || format!("{W}(?:git|gh)\\s"))
 }
 
-fn ctrl_re() -> &'static Regex {
+pub(crate) fn ctrl_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     // C0, C1, bidi and zero-width controls (live.py _CTRL)
     re(&R, || r"[\x00-\x1f\x7f-\x{9f}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2069}\x{feff}]+".to_string())
@@ -124,7 +124,7 @@ fn num(cfg: &Value, k: &str) -> i64 {
     };
     match cfg.get(k) {
         Some(Value::Number(n)) => match n.as_f64() {
-            Some(f) if f > 0.0 => f as i64,
+            Some(f) if f > 0.0 && f <= i32::MAX as f64 => f as i64,
             _ => d,
         },
         _ => d,
@@ -426,8 +426,8 @@ fn prune(st: &mut Value, now: i64, cfg: &Value) {
     let kids = st["children"].as_object_mut().unwrap();
     let or_now = |v: &Value| i(v).filter(|x| *x != 0).unwrap_or(now);
     kids.retain(|_, c| {
-        !((c["state"] == "done" && now - or_now(&c["end"]) > keep)
-            || (c["state"] == "running" && now - or_now(&c["seen"]) > 4 * ttl))
+        !((c["state"] == "done" && now.saturating_sub(or_now(&c["end"])) > keep)
+            || (c["state"] == "running" && now.saturating_sub(or_now(&c["seen"])) > 4_i64.saturating_mul(ttl)))
     });
     if kids.len() > MAX_CHILDREN {
         let mut order: Vec<(i64, String)> = kids.iter().map(|(k, c)| (i(&c["seen"]).unwrap_or(0), k.clone())).collect();
@@ -438,7 +438,7 @@ fn prune(st: &mut Value, now: i64, cfg: &Value) {
         }
     }
     if let Some(stopped) = st.get_mut("stopped").and_then(|v| v.as_object_mut()) {
-        stopped.retain(|_, t| t.as_i64().is_some_and(|t| now - t <= 4 * ttl) && !t.is_f64());
+        stopped.retain(|_, t| t.as_i64().is_some_and(|t| now.saturating_sub(t) <= 4_i64.saturating_mul(ttl)) && !t.is_f64());
     }
 }
 
@@ -674,7 +674,7 @@ fn locked(stem: &str, deadline: Instant) -> Option<Lock> {
             .mode(0o600)
             .open(&path)
             .ok()?;
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+        if crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)
             && std::fs::metadata(&path)
                 .is_ok_and(|m| f.metadata().is_ok_and(|own| m.ino() == own.ino() && m.dev() == own.dev()))
         {
@@ -690,7 +690,7 @@ fn transaction(dir: &Path, deadline: Option<Instant>) -> Option<Lock> {
     let f = std::fs::File::open(dir).ok()?;
     if let Some(end) = deadline {
         loop {
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            if crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) {
                 return Some(Lock(f));
             }
             if Instant::now() >= end {
@@ -699,7 +699,7 @@ fn transaction(dir: &Path, deadline: Option<Instant>) -> Option<Lock> {
             std::thread::sleep(Duration::from_millis(10).min(end.saturating_duration_since(Instant::now())));
         }
     }
-    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(Lock(f))
+    crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX).then_some(Lock(f))
 }
 
 fn closed(stem: &str, now: i64, cleanup: bool) -> (Map<String, Value>, Map<String, Value>) {
@@ -776,7 +776,7 @@ pub fn clean_markers(listed: &[String]) {
         let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if age.is_some_and(|a| a.as_secs() > 86400)
             && !d.join(format!("{stem}.json")).exists()
-            && unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+            && crate::util::flock_retry(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)
         {
             let _ = std::fs::remove_file(&path);
         }
@@ -1012,13 +1012,14 @@ pub fn main() -> i32 {
     let mut pollfd = libc::pollfd { fd: input.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     let mut chunk = [0; 8192];
     loop {
-        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as i32;
-        if left == 0 || unsafe { libc::poll(&mut pollfd, 1, left) } <= 0 {
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32;
+        if left == 0 || !matches!(crate::util::poll_retry(&mut pollfd, left), Ok(n) if n > 0) {
             return 0;
         }
         match input.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return 0,
         }
     }

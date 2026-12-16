@@ -44,7 +44,7 @@ impl Term {
         unsafe {
             libc::tcsetattr(0, libc::TCSANOW, &raw);
         }
-        print!("\x1b[?1049h\x1b[?25l");
+        let _ = std::io::stdout().write_all(b"\x1b[?1049h\x1b[?25l");
         let _ = std::io::stdout().flush();
         self.active = true;
     }
@@ -53,7 +53,7 @@ impl Term {
         if !self.active {
             return;
         }
-        print!("\x1b[0m\x1b[?25h\x1b[?1049l");
+        let _ = std::io::stdout().write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l");
         let _ = std::io::stdout().flush();
         unsafe {
             libc::tcsetattr(0, libc::TCSANOW, &self.orig);
@@ -82,42 +82,67 @@ impl Term {
             let a: Vec<String> = attrs.iter().map(|x| x.to_string()).collect();
             self.out.push_str(&format!("\x1b[{}m", a.join(";")));
         }
-        self.out.push_str(text);
+        self.out.push_str(&crate::display::plain_text(text));
         self.out.push_str("\x1b[0m\x1b[K");
     }
 
     pub fn flush(&mut self) {
-        print!("{}", self.out);
+        let _ = std::io::stdout().write_all(self.out.as_bytes());
         self.out.clear();
         let _ = std::io::stdout().flush();
     }
 
-    fn read_byte(&self, timeout_ms: i32) -> Option<u8> {
+    fn read_byte(&self, timeout_ms: i32) -> std::io::Result<Option<u8>> {
         let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut pfd, 1, timeout_ms) } <= 0 {
-            return None;
+        let ready = crate::util::poll_retry(&mut pfd, timeout_ms)?;
+        if ready == 0 {
+            return Ok(None);
+        }
+        if pfd.revents & libc::POLLIN == 0
+            && pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+        {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let mut b = [0u8; 1];
-        let n = unsafe { libc::read(0, b.as_mut_ptr() as *mut libc::c_void, 1) };
-        if n == 1 {
-            Some(b[0])
-        } else {
-            None
+        loop {
+            let n = unsafe { libc::read(0, b.as_mut_ptr() as *mut libc::c_void, 1) };
+            if n == 1 {
+                return Ok(Some(b[0]));
+            }
+            if n == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
         }
     }
 
     /// One key within `timeout_ms` (Key::None on timeout). ESC alone is told from a sequence after 25 ms.
     pub fn key(&self, timeout_ms: i32) -> Key {
-        let Some(b) = self.read_byte(timeout_ms) else { return Key::None };
+        let b = match self.read_byte(timeout_ms) {
+            Ok(Some(b)) => b,
+            Ok(None) => return Key::None,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Key::None,
+            Err(_) => return Key::Esc,
+        };
         match b {
+            3 => Key::Esc,
             0x1b => match self.read_byte(25) {
-                None => Key::Esc,
-                Some(b'[') | Some(b'O') => match self.read_byte(25) {
-                    Some(b'A') => Key::Up,
-                    Some(b'B') => Key::Down,
-                    _ => Key::None,
-                },
-                Some(_) => Key::None,
+                Ok(Some(b'[' | b'O')) => {
+                    let mut first = true;
+                    loop {
+                        match self.read_byte(25) {
+                            Ok(Some(b'A')) if first => break Key::Up,
+                            Ok(Some(b'B')) if first => break Key::Down,
+                            Ok(Some(0x20..=0x3f)) => first = false,
+                            _ => break Key::None,
+                        }
+                    }
+                }
+                Ok(None) | Err(_) => Key::Esc,
+                _ => Key::None,
             },
             b'\r' | b'\n' => Key::Enter,
             b if b.is_ascii() => Key::Char(b as char),

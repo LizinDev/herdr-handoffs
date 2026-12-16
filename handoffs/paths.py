@@ -62,6 +62,13 @@ DEFAULTS = {
 }
 
 
+MAX_SECONDS = 2**31 - 1
+
+
+def valid_seconds(value, *, positive=False):
+    return type(value) in (int, float) and 0 <= value <= MAX_SECONDS and (not positive or value > 0)
+
+
 def config():
     cfg = json.loads(json.dumps(DEFAULTS))
     f = config_dir() / "config.json"
@@ -69,7 +76,12 @@ def config():
         user = json.loads(f.read_text())
     except (OSError, ValueError):
         user = {}
+    if not isinstance(user, dict):
+        return cfg
     for k, v in user.items():
+        if k in ("tick_s", "herdr_recheck_s", "observer_max_s", "stable_s", "settle_s", "report_grace_s",
+                 "followup_s", "harness_idle_poll_s") and not valid_seconds(v, positive=k == "tick_s"):
+            continue
         if isinstance(v, dict) and isinstance(cfg.get(k), dict):
             cfg[k].update(v)
         else:

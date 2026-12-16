@@ -372,9 +372,6 @@ class Parity(Case):
     # ---- the ledger: one file, two writers --------------------------------------------------------------------------
 
     def test_ledger_fold_of_a_real_shaped_ledger(self):
-        src = Path.home() / ".local/state/herdr/plugins/agent.handoffs/handoffs-ledger.v1.jsonl"
-        lines = src.read_bytes().splitlines(keepends=True) if src.is_file() else []
-        # plus corrupt, unknown-schema and partial lines, and records of an unknown attempt
         extra = [b'{"schema": 2, "seq": 9999, "event": "phase", "attempt": "Z"}\n', b"not json\n",
                  b'{"schema": 1, "seq": 10000, "ts": "t", "event": "phase", "attempt": "nobody", "phase": "gone"}\n',
                  b'{"schema": 1, "seq": 10002, "ts": "2026-11-17T21:00:00.000-03:00", "event": "created", '
@@ -387,7 +384,7 @@ class Parity(Case):
                  b'{"schema": 1, "seq": 10005, "ts": "2026-11-17T21:00:03.000-03:00", "event": "status", '
                  b'"attempt": "S-20261117.a1", "status": "working", "agent_session": "bad"}\n',
                  b'{"schema": 1, "seq": 10001, "ts"']
-        self.ledger.path.write_bytes(b"".join(lines) + b"".join(extra))
+        self.ledger.path.write_bytes(b"".join(extra))
         py = Ledger()
         ents = list(py.entries().values())
         self.same({"entries": ents, "stats": py.stats}, self.native("ledger"))

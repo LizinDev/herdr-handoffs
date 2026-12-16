@@ -41,7 +41,7 @@ fn interval(cfg: &Value) -> f64 {
         Value::Number(n) => n.as_f64().unwrap_or(250.0),
         _ => 250.0,
     };
-    v.max(50.0) / 1000.0
+    if v.is_finite() { v.clamp(50.0, i32::MAX as f64) / 1000.0 } else { 0.25 }
 }
 
 fn live_map(herdr: &Herdr) -> crate::error::Result<BTreeMap<String, Value>> {

@@ -68,7 +68,7 @@ def rows(entries, agents, now=None, lv=None):
             state, reason = display.canonical(None, a.get("agent_status"), flag=display.live_flag(a))
             out.append({"pane": p, "tab": a.get("tab_id"), "name": a.get("name") or a.get("terminal_title_stripped")
                         or p, "titled": not a.get("name") and bool(a.get("terminal_title_stripped")),
-                        "kind": a.get("agent"), "attempt": "—", "phase": a.get("agent_status", "").upper(),
+                        "kind": a.get("agent"), "attempt": "—", "phase": (a.get("agent_status") or "").upper(),
                         "status": a.get("agent_status"), "detail": "", "age": "", "usage": None, "state": state,
                         "reason": reason, "section": display.SECTION[state], "session": _session(a, None),
                         "entry": None, "action": (lv.get(p) or {}).get("action"),
@@ -173,7 +173,7 @@ def compose(rws, width=110, ledger_stats=None, glyphs="ascii", selected=None, no
                 out.append((_child_line(c, glyphs)[:w], i))
     if not rws:
         out.append(("  (no agents)", None))
-    return out
+    return [(display.plain_text(ln), idx) for ln, idx in out]
 
 
 def render(rws, width=110, ledger_stats=None, glyphs="ascii", selected=None, now=None):

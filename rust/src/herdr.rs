@@ -80,7 +80,7 @@ pub fn run_capture(argv: &[String], timeout: f64, stdin: Option<&str>) -> std::r
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    let res = match rx.recv_timeout(Duration::from_secs_f64(timeout.max(0.001))) {
+    let res = match rx.recv_timeout(Duration::from_secs_f64(crate::util::finite_secs(timeout, 0.001))) {
         Ok(r) => r,
         Err(_) => {
             unsafe {
@@ -368,6 +368,7 @@ impl Herdr {
 
     fn connect(&self, timeout: f64) -> Result<UnixStream> {
         let p = self.socket_path.as_deref().ok_or(Error::Herdr { msg: "no HERDR_SOCKET_PATH".into(), code: None })?;
+        let timeout = crate::util::finite_secs(timeout, 0.001);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         // a non-blocking connect, retried until the deadline while the listen backlog is full (EAGAIN): no helper
         // thread, nothing left behind on a timeout (re-review 18/11 N09)
@@ -392,6 +393,7 @@ impl Herdr {
 
     /// call() with its own connect/read/write timeout in seconds (the agent hook: 2 s).
     pub fn call_timeout(&self, method: &str, params: Value, timeout: f64) -> Result<Value> {
+        let timeout = crate::util::finite_secs(timeout, 0.001);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout); // one budget: connect, write, read (H02)
         let left = || {
             deadline
@@ -406,7 +408,11 @@ impl Herdr {
         let mut bytes = request.as_bytes();
         while !bytes.is_empty() {
             s.set_write_timeout(Some(left().map_err(herr)?)).map_err(herr)?;
-            let count = s.write(bytes).map_err(herr)?;
+            let count = match s.write(bytes) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(herr(e)),
+            };
             if count == 0 {
                 return Err(herr(std::io::ErrorKind::WriteZero.into()));
             }
@@ -416,7 +422,11 @@ impl Herdr {
         let mut chunk = [0; 8192];
         loop {
             s.set_read_timeout(Some(left().map_err(herr)?)).map_err(herr)?;
-            let count = s.read(&mut chunk).map_err(herr)?;
+            let count = match s.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(herr(e)),
+            };
             if count == 0 {
                 return Err(herr(std::io::ErrorKind::UnexpectedEof.into()));
             }
@@ -441,7 +451,7 @@ impl Herdr {
 
     /// agent list over the socket (the spinner's per-frame read: no process per frame).
     pub fn agents_socket(&self) -> Result<Vec<Value>> {
-        self.agents_socket_t(10.0)
+        self.agents_socket_t(3.0)
     }
 
     /// agents_socket with its own timeout (the status line: 1 s).
@@ -452,7 +462,7 @@ impl Herdr {
 
     /// pane report-metadata over the socket; merges with the pane's other tokens of this source.
     pub fn report_socket(&self, pane: &str, tokens: Value) -> Result<Value> {
-        self.call("pane.report_metadata", json!({"pane_id": pane, "source": SOURCE, "tokens": tokens}))
+        self.call_timeout("pane.report_metadata", json!({"pane_id": pane, "source": SOURCE, "tokens": tokens}), 3.0)
     }
 
     /// report_socket with a Herdr TTL (per token; none for a clear) and its own timeout (the agent hook).
@@ -477,7 +487,7 @@ impl Herdr {
         if !valid {
             return Err(Error::Herdr { msg: "events.subscribe: invalid acknowledgement".into(), code: None });
         }
-        let _ = sub.stream.set_read_timeout(Some(Duration::from_secs_f64(timeout.max(0.001))));
+        sub.set_timeout(timeout);
         Ok(sub)
     }
 
@@ -519,6 +529,9 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    pub fn set_timeout(&self, timeout: f64) {
+        let _ = self.stream.set_read_timeout(Some(Duration::from_secs_f64(crate::util::finite_secs(timeout, 0.001))));
+    }
     /// One whole line, None at EOF (an unfinished last line is dropped, as in Python); invalid UTF-8 comes back
     /// as an empty line, which no JSON parse accepts. A read timeout is an Err of kind WouldBlock/TimedOut
     /// (partial data kept).
@@ -587,7 +600,7 @@ fn connect_nonblocking(path: &str, deadline: Instant) -> std::io::Result<UnixStr
         let len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
         if libc::connect(fd, &addr as *const libc::sockaddr_un as *const libc::sockaddr, len) != 0 {
             let e = std::io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::EINPROGRESS) {
+            if e.raw_os_error() != Some(libc::EINPROGRESS) && e.raw_os_error() != Some(libc::EINTR) {
                 libc::close(fd);
                 return Err(e);
             }
@@ -595,7 +608,8 @@ fn connect_nonblocking(path: &str, deadline: Instant) -> std::io::Result<UnixStr
             let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
             let mut err: libc::c_int = 0;
             let mut elen = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            if libc::poll(&mut pfd, 1, ms) != 1
+            let polled = crate::util::poll_retry(&mut pfd, ms).unwrap_or(-1);
+            if polled != 1
                 || libc::getsockopt(
                     fd,
                     libc::SOL_SOCKET,

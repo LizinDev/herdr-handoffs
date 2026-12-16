@@ -28,7 +28,7 @@ from .herdr import HerdrError
 LABEL = {"completed": "ACK ✓", "no_ack": "no ACK", "limited": "limit", "no_report": "no report",
          "needs_user": "needs you", "startup_blocked": "needs you (startup)", "gone": "gone", "working": "working",
          "created": "starting", "closed": "closed"}
-_CTRL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+")
 
 # Canonical display vocabulary (research 2026-11-16 §3): one state model for the sidebar, the board and the tab bar.
 # The ledger phases stay the source of truth; this is a view. `needs-you` = the person can act now; `blocked` = a
@@ -164,8 +164,12 @@ def age(iso, now=None):
     return f"{s / 60:.0f}m" if s < 5400 else f"{s / 3600:.1f}h"
 
 
+def plain_text(text):
+    return _CTRL.sub(" ", str(text or ""))
+
+
 def clean(text, cap=80):
-    return _CTRL.sub(" ", str(text or "")).strip()[:cap]
+    return plain_text(text).strip()[:cap]
 
 
 def label(entry):

@@ -142,7 +142,7 @@ fn identity(a: &Value) -> Value {
 pub fn start(plan: &Value, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
     let s = |k: &str| plan[k].as_str().unwrap_or("").to_string();
     let (attempt, name, prompt) = (s("attempt"), s("name"), s("prompt"));
-    if prompt.contains('\n') {
+    if prompt.contains(['\n', '\r']) {
         return action("the hand-off prompt is one line");
     }
     // compare-and-set: nobody took the attempt or the name since the plan was made
@@ -226,7 +226,7 @@ pub fn start(plan: &Value, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
         out["note"] = json!(format!("{why}: answer it in its tab, then `handoffs prompt {attempt}`"));
         return Ok(out);
     }
-    send(ledger, herdr, &attempt, &pane, &prompt, with(&src, vec![("live", identity(&a))]))?;
+    send(ledger, herdr, &attempt, &pane, &prompt, with(&src, vec![("live", identity(&a))]), false)?;
     if let Some(e) = ledger.entry(&attempt)? {
         display::show(herdr, &e, &Value::Null);
     }
@@ -235,11 +235,26 @@ pub fn start(plan: &Value, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
 }
 
 /// The one prompt: intent record, send, delivery record. Caller holds the checks.
-fn send(ledger: &Ledger, herdr: &Herdr, attempt: &str, pane: &str, text: &str, source: Value) -> Result<()> {
+fn send(
+    ledger: &Ledger,
+    herdr: &Herdr,
+    attempt: &str,
+    pane: &str,
+    text: &str,
+    source: Value,
+    attempt_recorded: bool,
+) -> Result<()> {
     let sha = sha256_v(Some(text));
-    ledger.locked(|| {
-        ledger.append("prompt_attempt", attempt, None, vec![("prompt_sha256", sha.clone()), ("source", source.clone())])
-    })?;
+    if !attempt_recorded {
+        ledger.locked(|| {
+            ledger.append(
+                "prompt_attempt",
+                attempt,
+                None,
+                vec![("prompt_sha256", sha.clone()), ("source", source.clone())],
+            )
+        })?;
+    }
     herdr.agent_prompt(pane, text)?;
     ledger.locked(|| {
         ledger.append("prompted", attempt, None, vec![("prompt_sha256", sha.clone()), ("source", source.clone())])
@@ -289,6 +304,7 @@ pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(
             pyrepr(g(a, "agent_status"))
         ));
     }
+    let src = json!({"kind": "action", "action": "prompt", "live": identity(a)});
     let r = ledger.locked(|| -> Result<Option<String>> {
         let cur = ledger.entry(attempt)?.unwrap_or(json!({}));
         if truthy(g(&cur, "prompted_at"))
@@ -297,12 +313,18 @@ pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(
         {
             return Ok(Some(format!("{attempt} changed while checking ({}); nothing sent", pystr(g(&cur, "phase")))));
         }
-        send(ledger, herdr, attempt, &pane, &text, json!({"kind": "action", "action": "prompt", "live": identity(a)}))?;
+        ledger.append(
+            "prompt_attempt",
+            attempt,
+            None,
+            vec![("prompt_sha256", sha256_v(Some(&text))), ("source", src.clone())],
+        )?;
         Ok(None)
     })?;
     if let Some(reason) = r {
         return Ok((false, reason));
     }
+    send(ledger, herdr, attempt, &pane, &text, src, true)?;
     drop_prompt(attempt);
     if let Some(e) = ledger.entry(attempt)? {
         display::show(herdr, &e, &Value::Null);
@@ -354,6 +376,9 @@ pub fn adopt(
     let name = g(info, "name").clone();
     let pane = g(info, "pane_id").clone();
     ledger.locked(|| -> Result<()> {
+        if ledger.entry(attempt)?.is_some() {
+            return action(format!("attempt {attempt} is already in the ledger"));
+        }
         ledger.append("created", attempt, None, rec)?;
         ledger.append(
             "prompted",
