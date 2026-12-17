@@ -3,6 +3,7 @@ transcript fixtures in the formats read on this machine (Claude Code JSONL, Code
 No test touches a live Herdr: Herdr() is always built with runner=FakeHerdr() and a temp socket path."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -201,6 +202,7 @@ class FakeSocket:
     def close(self):
         self.alive = False
         self.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)   # the socket's temp dir (1753 were left in /tmp before 17/12)
 
 
 # ---- transcript fixtures ------------------------------------------------------------------------------------------
