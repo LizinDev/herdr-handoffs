@@ -6,14 +6,14 @@ cd "$(dirname "$0")/.."
 cargo build --release --locked --manifest-path rust/Cargo.toml
 install -m 0755 rust/target/release/handoffs bin/handoffs-native.tmp
 bin/handoffs-native.tmp debug parse status >/dev/null || { rm -f bin/handoffs-native.tmp; echo "bin/handoffs-native does not run" >&2; exit 1; }
-# The loader path the binary needs (on NixOS a /nix/store glibc that a later garbage collection can remove);
-# bin/handoffs-run checks it before starting the binary. Without python3 there is no Python fallback either, so
-# an older record is removed and the binary always runs.
-if command -v python3 >/dev/null 2>&1; then
-  python3 -I bin/native-interp bin/handoffs-native.tmp > bin/handoffs-native.interp.tmp
+# The loader and RUNPATH directories the binary needs (on NixOS /nix/store paths that a later garbage collection can
+# remove); bin/handoffs-run checks them before starting the binary. A failed probe (no python3, so no Python
+# fallback either, or a binary native-interp cannot read) means no record: the binary always runs.
+if command -v python3 >/dev/null 2>&1 &&
+  python3 -I bin/native-interp --paths bin/handoffs-native.tmp > bin/handoffs-native.interp.tmp; then
   mv -f bin/handoffs-native.interp.tmp bin/handoffs-native.interp
 else
-  rm -f bin/handoffs-native.interp
+  rm -f bin/handoffs-native.interp.tmp bin/handoffs-native.interp
 fi
 mv -f bin/handoffs-native.tmp bin/handoffs-native
 echo "bin/handoffs-native: ok"

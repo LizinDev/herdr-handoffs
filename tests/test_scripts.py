@@ -1,4 +1,5 @@
-"""The shell and helper scripts in bin/: handoffs-run and native-interp."""
+"""The shell and helper scripts in bin/: handoffs-run, native-interp and the build scripts."""
+import os
 import shutil
 import struct
 import subprocess
@@ -34,6 +35,20 @@ def elf(segments, tail=b""):
     return bytes(head) + phdrs + tail
 
 
+def elf_dynamic(runpath):
+    """A 64-bit ELF file with a loader and a DT_RUNPATH (PT_LOAD maps the whole file at address 0)."""
+    data_at = 64 + 3 * 56
+    strtab_at = data_at + len(LOADER) + 1
+    strtab = b"\0" + runpath + b"\0"
+    dyn_at = strtab_at + len(strtab)
+    dyn = struct.pack("<qQqQqQ", 5, strtab_at, 29, 1, 0, 0)   # DT_STRTAB, DT_RUNPATH (offset 1), DT_NULL
+    size = dyn_at + len(dyn)
+    return elf([(3, data_at, len(LOADER) + 1), (1, 0, size), (2, dyn_at, len(dyn))], LOADER + b"\0" + strtab + dyn)
+
+
+NATIVE = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust" / "target" / "release" / "handoffs")
+
+
 class NativeInterp(Tmp):
     def interp(self, *args):
         return run([sys.executable, "-I", "-B", str(BIN / "native-interp"), *args])
@@ -56,6 +71,25 @@ class NativeInterp(Tmp):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, LOADER.decode() + "\n", ""))
         self.assertEqual(self.interp(f, "ignored").stdout, LOADER.decode() + "\n")   # extra arguments are ignored
 
+    def test_paths_adds_the_runpath_directories(self):
+        f = self.tmp / "dyn"
+        f.write_bytes(elf_dynamic(b"/nix/store/a-glibc/lib::$ORIGIN/../lib:relative:/nix/store/b-gcc-lib/lib"))
+        p = self.interp("--paths", str(f))
+        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                         (0, f"{LOADER.decode()}\n/nix/store/a-glibc/lib\n/nix/store/b-gcc-lib/lib\n", ""))
+        self.assertEqual(self.interp(str(f)).stdout, LOADER.decode() + "\n")   # without --paths: the loader only
+        p = self.interp("--paths", self.binary("static", [(1, 0, 0)]))
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+
+    @unittest.skipUnless(NATIVE.is_file(), f"no native build at {NATIVE}")
+    def test_paths_of_the_native_build_all_exist(self):
+        p = self.interp("--paths", str(NATIVE))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = p.stdout.splitlines()
+        self.assertEqual(lines[:1], self.interp(str(NATIVE)).stdout.splitlines())
+        for line in lines:
+            self.assertTrue(Path(line).exists(), line)
+
     def test_static_binary_prints_nothing(self):
         p = self.interp(self.binary("static", [(1, 0, 0)]))
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
@@ -74,7 +108,7 @@ class NativeInterp(Tmp):
         script.write_text("#!/bin/sh\n")
         tiny = self.tmp / "tiny"
         tiny.write_bytes(b"\x7fELF\x02\x01")
-        for args, msg in (((), "usage: native-interp BINARY"), ((str(script),), "not a 64-bit ELF file"),
+        for args, msg in (((), "usage: native-interp [--paths] BINARY"), (("--paths",), "usage:"), ((str(script),), "not a 64-bit ELF file"),
                           ((str(tiny),), "not a 64-bit ELF file"), ((str(self.tmp / "missing"),), "No such file"),
                           (("--help", "extra"), "No such file")):
             with self.subTest(args=args):
@@ -117,11 +151,94 @@ class HandoffsRun(Tmp):
         self.interp(f"{self.tmp / 'gone' / 'ld-linux-x86-64.so.2'}\n")
         self.assertEqual(self.go("hook", "a b"), "python hook a b\n")
 
+    def test_every_recorded_directory_must_exist(self):
+        here = self.bin / "handoffs-run"
+        self.interp(f"{here}\n{self.bin}\n{self.tmp}")   # no newline at the end
+        self.assertEqual(self.go("hook"), "native hook\n")
+        self.interp(f"{here}\n{self.bin}\n{self.tmp / 'gcc-lib-gone'}\n")
+        self.assertEqual(self.go("hook"), "python hook\n")
+
+    def test_a_record_that_is_not_a_file_is_ignored(self):
+        (self.bin / "handoffs-native.interp").mkdir()
+        self.assertEqual(self.go("hook"), "native hook\n")
+
     def test_python_without_a_native_build(self):
         self.native.chmod(0o644)
         self.assertEqual(self.go("hook"), "python hook\n")
         self.native.unlink()
         self.assertEqual(self.go("hook"), "python hook\n")
+
+
+def elf_on_path(name):
+    """The first `name` on PATH that is a real program, not a wrapper script that would look up the real one on a
+    PATH this test has emptied."""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        f = Path(d) / name
+        if os.access(f, os.X_OK):
+            with f.resolve().open("rb") as fh:
+                if fh.read(4) == b"\x7fELF":
+                    return f.resolve()
+    raise unittest.SkipTest(f"no {name} program on PATH")
+
+
+class BuildScripts(Tmp):
+    """bin/build-native (and bin/build-native-nix) record what bin/handoffs-run checks. A failed probe means no
+    record, never a failed build. cargo and nix are stubs that "build" a prepared file."""
+
+    SCRIPTS = tuple(n for n in ("build-native", "build-native-nix") if (BIN / n).exists())
+    TOOLS = ("dirname", "install", "mv", "rm", "mkdir", "cp")
+
+    def build(self, script, product, python=True):
+        root = self.tmp / f"tree-{script}"
+        (root / "bin").mkdir(parents=True)
+        for n in (script, "native-interp"):
+            shutil.copy(BIN / n, root / "bin" / n)
+        stale = root / "bin" / "handoffs-native.interp"
+        stale.write_text("/an/older/record\n")
+        tools = self.tmp / f"tools-{script}-{python}"
+        tools.mkdir()
+        for n, out in (("cargo", "rust/target/release"), ("nix", ".nix-result/bin")):
+            stub = tools / n
+            stub.write_text(f'#!/bin/sh\nmkdir -p {out} && cp "$PRODUCT" {out}/handoffs\n')
+            stub.chmod(0o755)
+        for n in self.TOOLS + (("python3",) if python else ()):
+            (tools / n).symlink_to(elf_on_path(n))
+        p = run(["/bin/sh", str(root / "bin" / script)], env={"PATH": str(tools), "PRODUCT": str(product)})
+        leftovers = sorted(f.name for f in (root / "bin").glob("*.tmp"))
+        record = stale.read_text() if stale.exists() else None
+        return p, record, leftovers, root
+
+    def stub(self):
+        f = self.tmp / "stub"   # runs (`debug parse status` exits 0) but is not an ELF file
+        f.write_text("#!/bin/sh\nexit 0\n")
+        f.chmod(0o755)
+        return f
+
+    @unittest.skipUnless(NATIVE.is_file(), f"no native build at {NATIVE}")
+    def test_records_the_loader_and_runpath(self):
+        want = run([sys.executable, "-I", "-B", str(BIN / "native-interp"), "--paths", str(NATIVE)]).stdout
+        for script in self.SCRIPTS:
+            with self.subTest(script):
+                p, record, leftovers, root = self.build(script, NATIVE)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual((record, leftovers), (want, []))
+                self.assertTrue((root / "bin" / "handoffs-native").is_file())
+
+    def test_a_failed_probe_leaves_no_record(self):
+        for script in self.SCRIPTS:
+            with self.subTest(script):
+                p, record, leftovers, root = self.build(script, self.stub())
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("not a 64-bit ELF file", p.stderr)
+                self.assertEqual((record, leftovers), (None, []))
+                self.assertTrue((root / "bin" / "handoffs-native").is_file())
+
+    def test_no_python3_leaves_no_record(self):
+        for script in self.SCRIPTS:
+            with self.subTest(script):
+                p, record, leftovers, _ = self.build(script, self.stub(), python=False)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual((record, leftovers), (None, []))
 
 
 if __name__ == "__main__":

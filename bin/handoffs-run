@@ -1,13 +1,19 @@
 #!/bin/sh
 # The manifest's entry point: the native build when it is there, else the Python package (same CLI and ledger).
 case $0 in */*) d=${0%/*} ;; *) d=. ;; esac
-# The native build starts only while its loader exists: after a NixOS update and garbage collection its /nix/store
-# glibc can be gone, and exec would fail every action and hook instead of falling back. bin/build-native and
-# bin/build-native-nix record the loader in bin/handoffs-native.interp. Rebuild to use the native build again.
+# The native build starts only while what it links to exists: after a NixOS update and garbage collection its
+# /nix/store glibc or gcc libraries can be gone, and exec would fail every action and hook instead of falling back.
+# bin/build-native and bin/build-native-nix record the loader and the RUNPATH directories in
+# bin/handoffs-native.interp, one per line. Rebuild to use the native build again.
 if [ -x "$d/handoffs-native" ]; then
-  # A builtin read, not $(cat ...): one process fewer on every hook. A missing file leaves it empty.
-  interp=
-  IFS= read -r interp 2>/dev/null < "$d/handoffs-native.interp" || :
-  if [ -z "$interp" ] || [ -e "$interp" ]; then exec "$d/handoffs-native" "$@"; fi
+  # Builtins only, no $(cat ...): one process fewer on every hook. No record, or an empty one, means
+  # nothing to check. The -f test keeps a missing file away from the loop's redirection, which would end sh.
+  ok=1
+  if [ -f "$d/handoffs-native.interp" ] && [ -r "$d/handoffs-native.interp" ]; then
+    while IFS= read -r p || [ -n "$p" ]; do
+      if [ -n "$p" ] && [ ! -e "$p" ]; then ok=; break; fi
+    done < "$d/handoffs-native.interp"
+  fi
+  if [ -n "$ok" ]; then exec "$d/handoffs-native" "$@"; fi
 fi
 exec python3 -I -B "$d/handoffs" "$@"

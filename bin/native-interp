@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Print the ELF interpreter (dynamic loader) of a binary, or nothing for a static one.
 
-bin/build-native and bin/build-native-nix store it in bin/handoffs-native.interp, so bin/handoffs-run can tell
-when a Nix garbage collection has removed the loader and fall back to Python.
+bin/build-native and bin/build-native-nix store the --paths output in bin/handoffs-native.interp, so
+bin/handoffs-run can tell when a Nix garbage collection has removed the loader or a library directory the binary
+needs, and fall back to Python.
 
 Usage: native-interp BINARY
+       native-interp --paths BINARY
+--paths also prints the directories of the binary's RUNPATH (or RPATH), one per line after the loader, leaving out
+entries that use `$ORIGIN` or another variable. On NixOS a cargo build finds libgcc_s through them.
 Exit codes: 0 printed (nothing for a static binary), 1 no argument, unreadable or not a 64-bit ELF file.
 Arguments after BINARY are ignored. A PT_INTERP segment cut short by the end of the file prints what is there
 (an empty line when nothing is).
@@ -12,41 +16,87 @@ Arguments after BINARY are ignored. A PT_INTERP segment cut short by the end of 
 import struct
 import sys
 
-PT_INTERP = 3
+PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+DT_NULL, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 5, 15, 29
+
+
+def _segments(f):
+    """(byte order, [(type, offset, vaddr, filesz)]) of a 64-bit ELF file. ValueError when it is not one."""
+    head = f.read(64)
+    if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2:
+        raise ValueError("not a 64-bit ELF file")
+    end = "<" if head[5] == 1 else ">"
+    (phoff,) = struct.unpack(end + "Q", head[32:40])
+    phentsize, phnum = struct.unpack(end + "HH", head[54:58])
+    out = []
+    for i in range(phnum):
+        f.seek(phoff + i * phentsize)
+        ptype, _, offset, vaddr, _, filesz = struct.unpack(end + "IIQQQQ", f.read(40))
+        out.append((ptype, offset, vaddr, filesz))
+    return end, out
 
 
 def interpreter(path):
     """The PT_INTERP path of a 64-bit ELF file, None for a static binary. ValueError when it is not one."""
     with open(path, "rb") as f:
-        head = f.read(64)
-        if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2:
-            raise ValueError("not a 64-bit ELF file")
-        end = "<" if head[5] == 1 else ">"
-        (phoff,) = struct.unpack(end + "Q", head[32:40])
-        phentsize, phnum = struct.unpack(end + "HH", head[54:58])
-        for i in range(phnum):
-            f.seek(phoff + i * phentsize)
-            ptype, _, offset, _, _, filesz = struct.unpack(end + "IIQQQQ", f.read(40))
+        _, segments = _segments(f)
+        for ptype, offset, _, filesz in segments:
             if ptype == PT_INTERP:
                 f.seek(offset)
                 return f.read(filesz).rstrip(b"\0").decode()
     return None
 
 
+def runpath(path):
+    """The absolute RUNPATH (else RPATH) directories of a 64-bit ELF file; [] when it has none."""
+    with open(path, "rb") as f:
+        end, segments = _segments(f)
+        dyn = next(((off, size) for t, off, _, size in segments if t == PT_DYNAMIC), None)
+        if dyn is None:
+            return []
+        f.seek(dyn[0])
+        tags = {}
+        for _ in range(dyn[1] // 16):
+            tag, val = struct.unpack(end + "qQ", f.read(16))
+            if tag == DT_NULL:
+                break
+            tags.setdefault(tag, val)
+        name = tags.get(DT_RUNPATH, tags.get(DT_RPATH))
+        strtab = tags.get(DT_STRTAB)
+        if name is None or strtab is None:
+            return []
+        # DT_STRTAB is an address: find the file offset through the PT_LOAD segment that holds it
+        base = next((off + strtab - va for t, off, va, size in segments if t == PT_LOAD and va <= strtab < va + size),
+                    None)
+        if base is None:
+            raise ValueError("DT_STRTAB outside every PT_LOAD segment")
+        f.seek(base + name)
+        raw = bytearray()
+        while (chunk := f.read(256)) and b"\0" not in chunk:
+            raw += chunk
+        raw += chunk.split(b"\0", 1)[0]
+    return [d for d in raw.decode().split(":") if d.startswith("/") and "$" not in d]
+
+
 def main(argv):
     if argv in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
-    if not argv:
-        print("usage: native-interp BINARY", file=sys.stderr)
+    paths = argv[:1] == ["--paths"]
+    args = argv[1:] if paths else argv
+    if not args:
+        print("usage: native-interp [--paths] BINARY", file=sys.stderr)
         return 1
     try:
-        interp = interpreter(argv[0])
-    except (OSError, ValueError, struct.error) as e:
-        print(f"native-interp: {argv[0]}: {e}", file=sys.stderr)
+        interp = interpreter(args[0])
+        dirs = runpath(args[0]) if paths and interp is not None else []
+    except (OSError, ValueError, UnicodeDecodeError, struct.error) as e:
+        print(f"native-interp: {args[0]}: {e}", file=sys.stderr)
         return 1
     if interp is not None:
         print(interp)
+    for d in dirs:
+        print(d)
     return 0
 
 
