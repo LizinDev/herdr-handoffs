@@ -9,8 +9,8 @@ active. MIT-licensed.
 | Path | What it is |
 |---|---|
 | `herdr-plugin.toml` | Manifest. The startup command, the event hooks, the panes and the actions without a popup run `bin/handoffs-run`. Popup actions run `$HERDR_BIN_PATH plugin pane open ... --entrypoint <pane>`, and that pane then runs `bin/handoffs-run`. |
-| `bin/handoffs-run` | Entry point: `bin/handoffs-native` when built and its loader (recorded in `bin/handoffs-native.interp`) exists, else the Python launcher `bin/handoffs`. |
-| `bin/build-native`, `bin/build-native-nix` | Build `rust/` into `bin/handoffs-native` with cargo or with the flake, and record its loader with `bin/native-interp`. |
+| `bin/handoffs-run` | Entry point: `bin/handoffs-native` when built and every path in `bin/handoffs-native.interp` (loader, RUNPATH) exists, else the Python launcher `bin/handoffs`. |
+| `bin/build-native`, `bin/build-native-nix` | Build `rust/` into `bin/handoffs-native` with cargo or with the flake, and record its loader and RUNPATH with `bin/native-interp --paths`. |
 | `handoffs/` | Python package, standard library only. `cli.py` is the parser and dispatch, `herdr.py` the only Herdr client. |
 | `rust/src/` | Native port, one module per Python module (plus `util`, `term`, `error`, `debug`, generated `help.rs`). |
 | `tests/` | `unittest` suite: unit, black-box CLI, Python/Rust parity and boundary tests, with fakes and fixtures. |

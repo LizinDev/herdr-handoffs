@@ -34,8 +34,8 @@ cd REPO && bin/build-native-nix
 This builds with `nix build` and copies the binary to `bin/handoffs-native`. `.nix-result` is a GC root that keeps
 the binary's glibc alive. Don't delete it, and re-run the script after big NixOS upgrades. Without flakes, run
 `nix-shell --run bin/build-native`, but then garbage collection can delete the glibc the binary links to: prefer the
-flake. Both scripts record the binary's loader in `bin/handoffs-native.interp`. When that loader is gone,
-`bin/handoffs-run` falls back to the Python build (slower, same behaviour) until you build again.
+flake. Both scripts record the binary's loader and library folders in `bin/handoffs-native.interp`. When any of
+them is gone, `bin/handoffs-run` falls back to the Python build (slower, same behaviour) until you build again.
 
 **Other distros** (needs `cargo`):
 

@@ -120,11 +120,12 @@ notifications are views of the ledger plus Herdr's live status.
 
 `rust/` is a line-for-line port of the Python package `handoffs/`, with the same phases, evidence, ledger records,
 lock files, tokens, JSON output and exit codes, so both can run on one ledger. The manifest runs
-`bin/handoffs-run`, which uses `bin/handoffs-native` when it is built and its dynamic loader still exists (the build
-scripts record it in `bin/handoffs-native.interp` with `bin/native-interp`), and falls back to
-`python3 -I bin/handoffs` otherwise. A hook for a pane the plugin does not track takes about 1.5 ms native and about 70 ms in Python. Build
-with `bin/build-native` (cargo) or `bin/build-native-nix` (Nix flakes). To switch back to Python, delete
-`bin/handoffs-native`.
+`bin/handoffs-run`, which uses `bin/handoffs-native` when it is built and the paths it links to still exist, and
+falls back to `python3 -I bin/handoffs` otherwise. The build scripts record those paths (the dynamic loader and the
+RUNPATH directories, such as the glibc and gcc library folders on NixOS) in `bin/handoffs-native.interp` with
+`bin/native-interp --paths`. When that probe fails, there is no record and the binary always runs. A hook for a
+pane the plugin does not track takes about 1.5 ms native and about 70 ms in Python. Build with `bin/build-native`
+(cargo) or `bin/build-native-nix` (Nix flakes). To switch back to Python, delete `bin/handoffs-native`.
 
 ## Development
 
@@ -152,8 +153,8 @@ absolute path.
 - `tests/test_boundaries.py` and `tests/test_native_boundaries.py` hold the limits: no keys or text into panes, no
   TCP, `agent prompt` only from `start` and `prompt`, `tab close` only from `close`, an allowlist of Herdr CLI
   verbs, and the manifest checked against Herdr's hook events, contexts and placements.
-- `tests/test_scripts.py` covers `bin/handoffs-run`'s loader check and `bin/native-interp` on ELF files built
-  in the test.
+- `tests/test_scripts.py` covers `bin/handoffs-run`'s record check, `bin/native-interp` on ELF files built in
+  the test, and both build scripts with stub `cargo` and `nix` (record, failed probe, no `python3`).
 - `tests/test_transcripts.py` compares the Claude Code token counts with an optional local cross-check script,
   `claude-session-usage.py`, and is skipped when that script is not installed.
 
@@ -172,8 +173,8 @@ skills/handoffs/         Claude Code skill: how to delegate and verify with this
 flake.nix, shell.nix     Nix build of the binary and a dev shell
 bin/handoffs-run         entry point: native build or Python fallback
 bin/handoffs             Python launcher
-bin/build-native[-nix]   build rust/ into bin/handoffs-native and record its loader
-bin/native-interp        prints a binary's ELF loader path (used by the build scripts)
+bin/build-native[-nix]   build rust/ into bin/handoffs-native and record the paths it links to
+bin/native-interp        prints a binary's ELF loader and RUNPATH directories (used by the build scripts)
 bin/install-agent-hooks  add or remove agent-hook and the status line in Claude's, Codex's and agy's configs
 bin/notify-report        notification coverage report (config notify_audit)
 handoffs/                the Python package (standard library only)
@@ -192,7 +193,7 @@ tools/gen_help.py        regenerates rust/src/help.rs (the native --help texts) 
 | `reply` fails with `no live agent` | The agent's pane is gone. `usage` still shows the last usage stored in the ledger. |
 | Sidebar tokens are empty after a Herdr restart | Herdr does not keep them. The plugin's startup command restores them, or run `handoffs refresh`. |
 | Herdr rejects the config after adding sidebar rows | A table defined twice, or more than 16 colour rules on one token. See the end of `~/.config/herdr/herdr-server.log`. |
-| Hooks got slow after a NixOS update | A garbage collection removed the native build's glibc, so `bin/handoffs-run` falls back to Python. Run `bin/build-native-nix` (or `bin/build-native`) again. |
+| Hooks got slow after a NixOS update | A garbage collection removed the native build's glibc or gcc libraries, so `bin/handoffs-run` falls back to Python. Run `bin/build-native-nix` (or `bin/build-native`) again. |
 | Errors from the plugin | `herdr plugin log list --plugin agent.handoffs` shows the output of its hooks and startup command. |
 
 ## License
