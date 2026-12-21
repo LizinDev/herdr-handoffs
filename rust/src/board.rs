@@ -387,7 +387,8 @@ pub fn statusline(text: &str, herdr: &Herdr, cfg: &Value, pane: Option<&str>) ->
     // a reader creates nothing: the ledger is read at its path, never through state_dir()
     let ledger = Ledger::at(crate::paths::state_path().join(crate::ledger::FILENAME));
     let cut_text: String = text.chars().take(262144).collect();
-    let payload = crate::util::loads(if cut_text.trim().is_empty() { "{}" } else { &cut_text }).unwrap_or(json!({}));
+    let payload =
+        crate::util::loads_lenient(if cut_text.trim().is_empty() { "{}" } else { &cut_text }).unwrap_or(json!({}));
     let rws = match herdr.agents_socket_t(1.0) {
         Ok(agents) => rows(&ledger.open_entries().unwrap_or_default(), &agents, None, &Value::Null), // tolerant reader
         Err(_) => vec![],

@@ -274,12 +274,12 @@ class Hook(SockCase):
 class StatusLine(SockCase):
     """PLG-6: `handoffs statusline` on Claude's status line input, both builds, live Herdr faked and absent."""
 
-    def line(self, argv, payload, **env):
+    def line(self, argv, payload, *, raw=None, **env):
         self.state, self.cfgdir = self.tmp / "s-line", self.tmp / "c-line"
         self.cfgdir.mkdir(exist_ok=True)
         (self.cfgdir / "config.json").write_text(json.dumps({"glyphs": "geo", "agent_tree": True}))
-        p = subprocess.run([*argv, "statusline"], input=json.dumps(payload), capture_output=True, text=True,
-                           env=self.env(**env), timeout=20)
+        p = subprocess.run([*argv, "statusline"], input=json.dumps(payload) if raw is None else raw,
+                           capture_output=True, text=True, env=self.env(**env), timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout
 
@@ -308,9 +308,14 @@ class StatusLine(SockCase):
                        "rate_limits": {"five_hour": {"used_percentage": 20, "resets_at": 1}}}
             for argv in builds:
                 with self.subTest(argv[-1], sign=big > 0):
-                    line = self.line(argv, payload, HERDR_SOCKET_PATH=str(self.tmp / "none.sock"))   # exit 0
-                    # serde_json rejects a number this large, so the native build drops the whole input
-                    self.assertEqual(line, "\n" if argv[0] == str(NATIVE) else "5h 20%\n")
+                    self.assertEqual(self.line(argv, payload, HERDR_SOCKET_PATH=str(self.tmp / "none.sock")),
+                                     "5h 20%\n")
+        raw = ('{"context_window": {"used_percentage": NaN}, "rate_limits": {"five_hour": {"used_percentage": 1e400},'
+               ' "seven_day": {"used_percentage": 70, "resets_at": 1}}, "model": {"display_name": "Infinity 1e999"}}')
+        for argv in builds:   # literals Python's json reads and serde_json does not
+            with self.subTest(argv[-1], raw=True):
+                self.assertEqual(self.line(argv, None, raw=raw, HERDR_SOCKET_PATH=str(self.tmp / "none.sock")),
+                                 "7d 70%\n")
 
     def test_pct_rejects_what_is_not_a_percentage(self):
         from handoffs import board

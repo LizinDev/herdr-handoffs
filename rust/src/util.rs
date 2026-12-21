@@ -312,6 +312,59 @@ pub fn loads(t: &str) -> Option<Value> {
     serde_json::from_str(t.trim_matches(|c: char| c.is_ascii_whitespace())).ok()
 }
 
+/// `loads`, but reads what Python's `json.loads` reads and serde_json refuses: a number outside the f64 range
+/// (`1e400`, a 400-digit integer) and the `NaN`, `Infinity`, `-Infinity` literals become `null`, so one such field
+/// no longer drops the whole document. Python keeps them as values that its range checks then reject, so the
+/// fields that were valid read the same in both builds. The rewrite runs only when the strict parse fails.
+pub fn loads_lenient(t: &str) -> Option<Value> {
+    loads(t).or_else(|| loads(&null_unrepresentable(t)))
+}
+
+fn null_unrepresentable(t: &str) -> String {
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let (mut i, mut start) = (0, 0);
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            // skip the string, escapes included
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            continue;
+        }
+        let word = |w: &str| b[i..].starts_with(w.as_bytes());
+        let len = if c == b'-' || c.is_ascii_digit() {
+            if word("-Infinity") {
+                9
+            } else {
+                let n = b[i..].iter().take_while(|&&x| x.is_ascii_digit() || b"+-.eE".contains(&x)).count();
+                let finite = t[i..i + n].parse::<f64>().is_ok_and(f64::is_finite);
+                if finite {
+                    i += n;
+                    continue;
+                }
+                n
+            }
+        } else if word("NaN") {
+            3
+        } else if word("Infinity") {
+            8
+        } else {
+            i += 1;
+            continue;
+        };
+        out.push_str(&t[start..i]);
+        out.push_str("null");
+        i += len;
+        start = i;
+    }
+    out.push_str(&t[start.min(t.len())..]);
+    out
+}
+
 // ---- time ------------------------------------------------------------------------------------------------------
 
 /// An aware time: UTC microseconds since the epoch and the offset it was written with.
@@ -812,6 +865,23 @@ mod tests {
         assert_eq!(dumps(&v), r#"{"a": [1, 2.5, "\u00e9"], "b": {}, "c": []}"#);
         assert_eq!(dumps_utf8(&v), r#"{"a": [1, 2.5, "é"], "b": {}, "c": []}"#);
         assert_eq!(dumps_indent(&v, 1), "{\n \"a\": [\n  1,\n  2.5,\n  \"\\u00e9\"\n ],\n \"b\": {},\n \"c\": []\n}");
+    }
+
+    #[test]
+    fn lenient_json_nulls_what_f64_cannot_hold() {
+        let big = format!("1{}", "0".repeat(400));
+        let doc =
+            format!(r#"{{"a": {big}, "b": -{big}, "c": 1e400, "d": NaN, "e": -Infinity, "f": 20, "g": "1e400 NaN"}}"#);
+        assert!(loads(&doc).is_none());
+        let v = loads_lenient(&doc).unwrap();
+        for k in ["a", "b", "c", "d", "e"] {
+            assert!(v[k].is_null(), "{k}");
+        }
+        assert_eq!((v["f"].as_i64(), v["g"].as_str()), (Some(20), Some("1e400 NaN")));
+        assert_eq!(loads_lenient(r#"{"s": "a\"b", "n": 1.5e3}"#).unwrap()["n"].as_f64(), Some(1500.0));
+        assert!(loads_lenient("{not json").is_none());
+        assert!(loads_lenient("{é: NaN, \"k\": 1e400}").is_none()); // stray non-ASCII outside a string: no panic
+        assert!(loads_lenient(r#"{"x": "unterminated"#).is_none());
     }
 
     #[test]
