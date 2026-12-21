@@ -132,9 +132,11 @@ nix develop        # NixOS: cargo, rustc, clippy, rustfmt, python3, less   (or: 
 bin/build-native
 HANDOFFS_BIN="$PWD/rust/target/release/handoffs" python3 -I -B -m unittest discover -s tests -t .
 cargo test --release --manifest-path rust/Cargo.toml       # unit tests of the native helpers
+ruff check .                                               # lint (ruff.toml; the code is not ruff-formatted)
+cargo fmt --check --manifest-path rust/Cargo.toml && cargo clippy --manifest-path rust/Cargo.toml
 ```
 
-The Python suite has about 330 tests and takes one to two minutes. It needs no live Herdr: every test runs with
+The Python suite has about 350 tests and takes two to three minutes. It needs no live Herdr: every test runs with
 temporary `XDG_*` directories and a fake Herdr (an in-process runner, `tests/fake_herdr_cli.py` as
 `HERDR_BIN_PATH`, or a fake Unix socket). Tests that need the native binary use `HANDOFFS_BIN`, or
 `rust/target/release/handoffs` when it is unset, and are skipped when neither exists. Give `HANDOFFS_BIN` as an
@@ -152,13 +154,15 @@ absolute path.
   `claude-session-usage.py`, and is skipped when that script is not installed.
 
 When you change code, change `handoffs/` and `rust/src/` together and run the full suite with the native build
-present. After changing a command or option in `handoffs/cli.py`, run `python3 tools/gen_help.py`.
+present. After changing a command or option in `handoffs/cli.py`, run `python3 tools/gen_help.py`. Coding agents
+start at [AGENTS.md](AGENTS.md).
 
 ### Layout
 
 ```
 herdr-plugin.toml        manifest: startup command, 5 event hooks, 7 actions, 4 panes
 INSTALL.md               step-by-step install (for Claude Code or by hand), NixOS included
+AGENTS.md, CLAUDE.md     notes for coding agents working on this repo
 docs/                    command, file format and configuration reference
 skills/handoffs/         Claude Code skill: how to delegate and verify with this plugin
 flake.nix, shell.nix     Nix build of the binary and a dev shell
