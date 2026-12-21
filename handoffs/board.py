@@ -11,7 +11,6 @@ are counted on the header line, never hidden. Glyphs: config "glyphs" = "ascii" 
 import datetime as dt
 import importlib
 import json
-import math
 import os
 
 from . import assess, display, live, paths
@@ -220,7 +219,7 @@ def tabbar(herdr=None, ledger=None, cfg=None):
 
 def _pct(v):
     """A percentage from Claude's status line input as a whole number (half up), or None."""
-    if not isinstance(v, (int, float)) or isinstance(v, bool) or math.isnan(v) or v < 0 or v > 1000:
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= 1000:
         return None
     return int(v + 0.5)
 

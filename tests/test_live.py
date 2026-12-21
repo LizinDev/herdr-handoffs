@@ -300,6 +300,25 @@ class StatusLine(SockCase):
         writes = [r for r in self.sock.requests if r["method"] != "agent.list"]
         self.assertEqual(writes, [], "the status line only reads")
 
+    def test_out_of_range_percentages_are_dropped_not_fatal(self):
+        builds = [[sys.executable, "-I", "-B", str(ROOT / "bin" / "handoffs")]] + ([[str(NATIVE)]] if NATIVE.exists()
+                                                                                   else [])
+        for big in (10**400, -10**400):
+            payload = {"context_window": {"used_percentage": big},
+                       "rate_limits": {"five_hour": {"used_percentage": 20, "resets_at": 1}}}
+            for argv in builds:
+                with self.subTest(argv[-1], sign=big > 0):
+                    line = self.line(argv, payload, HERDR_SOCKET_PATH=str(self.tmp / "none.sock"))   # exit 0
+                    # serde_json rejects a number this large, so the native build drops the whole input
+                    self.assertEqual(line, "\n" if argv[0] == str(NATIVE) else "5h 20%\n")
+
+    def test_pct_rejects_what_is_not_a_percentage(self):
+        from handoffs import board
+        for v in (10**400, -10**400, float("nan"), float("inf"), -1, 1000.5, True, "50", None):
+            with self.subTest(v=v):
+                self.assertIsNone(board._pct(v))
+        self.assertEqual((board._pct(0), board._pct(41.6), board._pct(1000)), (0, 42, 1000))
+
 
 class PluginHook(Case):
     def setUp(self):
