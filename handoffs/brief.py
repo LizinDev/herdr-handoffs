@@ -6,7 +6,8 @@ an `Output:` heading, e.g. "- `~/handoffs/2026-11-07-x/REPORT.md`". Both can be 
 import re
 from pathlib import Path
 
-ATTEMPT = re.compile(r"^\s*Attempt(?: ID)?\s*:\s*`?([A-Za-z0-9][A-Za-z0-9_.:-]*\.a\d+)`?", re.I | re.M)
+ATTEMPT = re.compile(r"^\s*Attempt(?: ID)?\s*:\s*`?([A-Za-z0-9][A-Za-z0-9_.:-]*\.a\d+)`?",
+                     re.IGNORECASE | re.MULTILINE)
 ATTEMPT_LOOSE = re.compile(r"\b([A-Z][A-Z0-9-]{2,}-\d{8}(?:-[0-9A-Za-z]+)?\.a\d+)\b")
 REPORT = re.compile(r"`?((?:~|/)[^\s`'\"]*?/[^\s`'\"/]*REPORT[^\s`'\"/]*\.md)`?")
 REPORT_BARE = re.compile(r"`([^\s`/]*REPORT[^\s`/]*\.md)`")   # "`REPORT-a14.md` here": relative to the brief
@@ -16,7 +17,7 @@ def parse(text):
     m = ATTEMPT.search(text) or ATTEMPT_LOOSE.search(text)
     attempt = m.group(1) if m else None
     # Prefer a report path after an "Output" heading; otherwise the first REPORT*.md path anywhere.
-    out_at = re.search(r"^\s*(?:#+\s*)?Output\s*:?\s*$", text, re.M | re.I)
+    out_at = re.search(r"^\s*(?:#+\s*)?Output\s*:?\s*$", text, re.MULTILINE | re.IGNORECASE)
     report = None
     for chunk in ([text[out_at.end():]] if out_at else []) + [text]:
         r = REPORT.search(chunk) or REPORT_BARE.search(chunk)

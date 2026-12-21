@@ -1,0 +1,16 @@
+# Lint settings for `ruff check`. The code is not run through `ruff format`: it keeps its own compact layout.
+line-length = 120
+target-version = "py311"
+extend-include = ["bin/handoffs", "bin/install-agent-hooks", "bin/notify-report"]
+
+[lint]
+# E402: imports at the top of a module (ruff allows the sys.path setup of the launchers and tests before them).
+extend-select = ["E402"]
+ignore = [
+    "C408",     # dict(key=...) reads as the keyword arguments of a ledger record
+    "FURB162",  # .replace("Z", "+00:00") keeps the accepted timestamps equal to the native parser's
+]
+
+[lint.per-file-ignores]
+# Tests assert on `returncode` themselves.
+"tests/**" = ["PLW1510"]

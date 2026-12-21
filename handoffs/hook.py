@@ -56,14 +56,13 @@ def handle_event(event, herdr=None, ledger=None, cfg=None, spawn=None):
     pane = data.get("pane_id")
     if not pane:
         return None
-    try:   # optional projections: a failure here must never keep the observer below from running (M10)
+    # Optional projections: a failure here must never keep the observer below from running (M10).
+    with contextlib.suppress(Exception):
         audit.record(cfg, audit.herdr_fields(kind, pane, data))
         if kind in ("pane_exited", "pane_closed"):
             live.forget(pane)
         elif kind == "pane_agent_status_changed":
             live.settle(pane, data.get("agent_status"), herdr, cfg)
-    except Exception:   # noqa: BLE001 - optional projections never keep the observer below from running (M10)
-        pass
     entry = ledger.by_pane(pane)
     if entry is None or entry["phase"] in assess.FINAL:
         if cfg.get("agent_marks") and kind in ("pane_agent_status_changed", "pane_agent_detected"):

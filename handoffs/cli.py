@@ -28,7 +28,6 @@ from . import actions, assess, board, hook, live, observer, paths, spin, watch
 from .herdr import Herdr, HerdrError
 from .ledger import Ledger, LedgerError, import_v0, parse_ts
 
-
 JSON_CMDS = ("start", "watch", "status", "reply", "usage", "prompt")   # commands that take --json
 # exit codes, shown by --help here and in the native build (docs/commands.md has the full table)
 EXITS = """exit codes:
@@ -316,7 +315,7 @@ def dispatch(args, herdr, ledger):
     if cmd == "close":
         fin = actions.finished(herdr, ledger)
         for e in fin:
-            ok, got, why = actions.resolve_close(e, herdr)
+            ok, _live, why = actions.resolve_close(e, herdr)
             print(f"  {e['name']} {e['attempt']} tab {e['tab']} pane {e['pane']}: "
                   + ("matches live" if ok else f"refused: {why}"))
         if not fin:

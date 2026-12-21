@@ -138,8 +138,8 @@ def fold(recs, since=None):
 
 def render(rep):
     out = [f"{rep['records']} audit records", "",
-           f"{'AGENT':8} {'CHANGE':10} {'HERDR':>5} {'+PLUGIN':>7} {'+NATIVE':>7} {'BOTH':>5} {'HERDR ONLY':>10} "
-           f"{'REPEATS':>7}"]
+           (f"{'AGENT':8} {'CHANGE':10} {'HERDR':>5} {'+PLUGIN':>7} {'+NATIVE':>7} {'BOTH':>5} {'HERDR ONLY':>10} "
+            f"{'REPEATS':>7}")]
     for k, m in rep["matrix"].items():
         for ch, c in m.items():
             out.append(f"{k[:8]:8} {ch:10} {c.get('herdr', 0):5} {c.get('plugin', 0):7} {c.get('native', 0):7} "

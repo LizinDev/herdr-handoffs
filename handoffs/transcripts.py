@@ -41,7 +41,7 @@ PARSER = "handoffs.transcripts/2"
 def _iter_json(path):
     """Every JSON object line, like claude-session-usage.py's `json.loads(line)` loop (bad lines skipped)."""
     try:
-        f = open(path, encoding="utf-8", errors="replace")
+        f = open(path, encoding="utf-8", errors="replace")  # noqa: SIM115 - closed by the `with` below
     except OSError:
         return
     with f:
@@ -271,8 +271,7 @@ def agy(path):
         out = _ival(r.get("output_tokens"))
         total_in += inp + cache
         total_out += out
-        if inp + cache > peak:
-            peak = inp + cache
+        peak = max(peak, inp + cache)
         raw = r.get("content")
         text = raw.strip() if isinstance(raw, str) else ""
         if text:

@@ -12,7 +12,6 @@ close   close the tab of a completed hand-off the plugin created, only if the li
         agent name) still equals the ledger's and the tab holds no other pane; idempotent (IR-04).
 reply   the exact last reply of an agent, from its transcript; the screen only as a labelled display fallback.
 """
-import datetime as dt
 import os
 import re
 
@@ -327,5 +326,21 @@ def refresh(herdr, ledger=None, cfg=None):
 age = display.age
 
 
-__all__ = ["ActionError", "plan_start", "replan", "start", "prompt_pending", "adopt", "jump", "finished",
-           "resolve_close", "close", "reply", "usage", "refresh", "ranked", "age", "assess"]
+__all__ = [
+    "ActionError",
+    "adopt",
+    "age",
+    "assess",
+    "close",
+    "finished",
+    "jump",
+    "plan_start",
+    "prompt_pending",
+    "ranked",
+    "refresh",
+    "replan",
+    "reply",
+    "resolve_close",
+    "start",
+    "usage",
+]

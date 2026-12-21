@@ -35,7 +35,7 @@ ACTIONABLE = ("startup_blocked", "needs_user", "limited", "no_ack", "no_report",
 RESULTS = ("completed", "limited", "no_ack", "no_report")       # the observer's bounded terminal results
 FINAL = ("completed", "closed")                                  # no transition out (except completed -> closed)
 WAIT_FOR_PROMPT = ("created", "startup_blocked")                  # not prompted: no reply can count yet
-REASON = re.compile(r"(Reason:|Would you like|Allow|approve|\[y/n\]|Do you want|trust)", re.I)
+REASON = re.compile(r"(Reason:|Would you like|Allow|approve|\[y/n\]|Do you want|trust)", re.IGNORECASE)
 
 
 def blocked_reason(screen):

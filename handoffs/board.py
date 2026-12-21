@@ -11,6 +11,7 @@ are counted on the header line, never hidden. Glyphs: config "glyphs" = "ascii" 
 import datetime as dt
 import importlib
 import json
+import math
 import os
 
 from . import assess, display, live, paths
@@ -219,7 +220,7 @@ def tabbar(herdr=None, ledger=None, cfg=None):
 
 def _pct(v):
     """A percentage from Claude's status line input as a whole number (half up), or None."""
-    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v or v < 0 or v > 1000:
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or math.isnan(v) or v < 0 or v > 1000:
         return None
     return int(v + 0.5)
 
@@ -390,7 +391,7 @@ def close_popup(herdr, ledger, ask=input, say=print):
     fin = actions.finished(herdr, ledger)
     ok = []
     for e in fin:
-        good, got, why = actions.resolve_close(e, herdr)
+        good, _live, why = actions.resolve_close(e, herdr)
         say(f"  {e['name']:24} {e['attempt']:34} tab {e['tab']} pane {e['pane']}: "
             + ("will close" if good else f"refused: {why}"))
         if good:
@@ -449,4 +450,4 @@ def main(herdr=None, ledger=None, cfg=None):
     return curses.wrapper(ui, herdr, ledger, cfg)
 
 
-__all__ = ["rows", "compose", "render", "text", "tabbar", "main", "reply_popup", "close_popup", "start_popup"]
+__all__ = ["close_popup", "compose", "main", "render", "reply_popup", "rows", "start_popup", "tabbar", "text"]

@@ -263,7 +263,7 @@ def status_agy(cfg):
 
 
 def backup(path):
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     for n in range(100):
         b = path.with_name(f"{path.name}.handoffs-{stamp}-{os.getpid()}-{n}.bak")
         try:

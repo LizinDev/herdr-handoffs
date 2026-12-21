@@ -17,7 +17,6 @@ Exit codes: 0 completed, 1 gone/closed or error, 2 another actionable result, 3 
 With a `record` dict (`watch --json`), run() fills it with the final result (final(), below) or with an "error".
 """
 import datetime as dt
-import socket
 import sys
 import time
 
@@ -91,7 +90,7 @@ class Events:
             self.gen = None      # stream ended (server restart): resubscribe, and re-read Herdr now
             self.failures += 1
             return True
-        except (socket.timeout, TimeoutError):
+        except TimeoutError:
             self.failures = 0
             return False
         except (OSError, HerdrError):

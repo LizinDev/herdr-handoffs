@@ -597,9 +597,9 @@ def update(pane, fn, herdr, cfg, now, force=False, deadline=None, session=None, 
         with _transaction(d, deadline):
             current = load(pane, now)
             closed, children = _closed(stem, now, cleanup=True)
-            if session is not None and closed:
-                if not session or session in closed or (child and (child in children or current is None)):
-                    return {}
+            if (session is not None and closed
+                    and (not session or session in closed or (child and (child in children or current is None)))):
+                return {}
             st = fn(current)
             if st is None:
                 return {}

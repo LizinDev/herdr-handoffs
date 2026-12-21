@@ -211,7 +211,7 @@ def show(herdr, entry, tr=None, glyphs=None):
                               state_labels=labels)
     except HerdrError:
         pass
-    from . import titles   # config "tab_titles" (PLG-5): the tab follows the state; off = one stat
+    from . import titles  # config "tab_titles" (PLG-5): the tab follows the state; off = one stat
     try:
         titles.sync(herdr, entry)
     except (HerdrError, OSError):
