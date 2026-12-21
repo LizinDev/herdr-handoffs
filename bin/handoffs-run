@@ -1,5 +1,13 @@
 #!/bin/sh
 # The manifest's entry point: the native build when it is there, else the Python package (same CLI and ledger).
 case $0 in */*) d=${0%/*} ;; *) d=. ;; esac
-[ -x "$d/handoffs-native" ] && exec "$d/handoffs-native" "$@"
+# The native build starts only while its loader exists: after a NixOS update and garbage collection its /nix/store
+# glibc can be gone, and exec would fail every action and hook instead of falling back. bin/build-native and
+# bin/build-native-nix record the loader in bin/handoffs-native.interp. Rebuild to use the native build again.
+if [ -x "$d/handoffs-native" ]; then
+  # A builtin read, not $(cat ...): one process fewer on every hook. A missing file leaves it empty.
+  interp=
+  IFS= read -r interp 2>/dev/null < "$d/handoffs-native.interp" || :
+  if [ -z "$interp" ] || [ -e "$interp" ]; then exec "$d/handoffs-native" "$@"; fi
+fi
 exec python3 -I -B "$d/handoffs" "$@"

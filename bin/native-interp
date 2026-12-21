@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Print the ELF interpreter (dynamic loader) of a binary, or nothing for a static one.
+
+bin/build-native and bin/build-native-nix store it in bin/handoffs-native.interp, so bin/handoffs-run can tell
+when a Nix garbage collection has removed the loader and fall back to Python.
+
+Usage: native-interp BINARY
+Exit codes: 0 printed (nothing for a static binary), 1 no argument, unreadable or not a 64-bit ELF file.
+Arguments after BINARY are ignored. A PT_INTERP segment cut short by the end of the file prints what is there
+(an empty line when nothing is).
+"""
+import struct
+import sys
+
+PT_INTERP = 3
+
+
+def interpreter(path):
+    """The PT_INTERP path of a 64-bit ELF file, None for a static binary. ValueError when it is not one."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2:
+            raise ValueError("not a 64-bit ELF file")
+        end = "<" if head[5] == 1 else ">"
+        (phoff,) = struct.unpack(end + "Q", head[32:40])
+        phentsize, phnum = struct.unpack(end + "HH", head[54:58])
+        for i in range(phnum):
+            f.seek(phoff + i * phentsize)
+            ptype, _, offset, _, _, filesz = struct.unpack(end + "IIQQQQ", f.read(40))
+            if ptype == PT_INTERP:
+                f.seek(offset)
+                return f.read(filesz).rstrip(b"\0").decode()
+    return None
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if not argv:
+        print("usage: native-interp BINARY", file=sys.stderr)
+        return 1
+    try:
+        interp = interpreter(argv[0])
+    except (OSError, ValueError, struct.error) as e:
+        print(f"native-interp: {argv[0]}: {e}", file=sys.stderr)
+        return 1
+    if interp is not None:
+        print(interp)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

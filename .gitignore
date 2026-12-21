@@ -3,5 +3,7 @@ __pycache__/
 /rust/target/
 /bin/handoffs-native
 /bin/handoffs-native.tmp
+/bin/handoffs-native.interp
+/bin/handoffs-native.interp.tmp
 /.nix-result
 /result
