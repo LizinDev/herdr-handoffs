@@ -9,8 +9,8 @@ active. MIT-licensed.
 | Path | What it is |
 |---|---|
 | `herdr-plugin.toml` | Manifest. The startup command, the event hooks, the panes and the actions without a popup run `bin/handoffs-run`. Popup actions run `$HERDR_BIN_PATH plugin pane open ... --entrypoint <pane>`, and that pane then runs `bin/handoffs-run`. |
-| `bin/handoffs-run` | Entry point: `bin/handoffs-native` when built, else the Python launcher `bin/handoffs`. |
-| `bin/build-native`, `bin/build-native-nix` | Build `rust/` into `bin/handoffs-native` with cargo or with the flake. |
+| `bin/handoffs-run` | Entry point: `bin/handoffs-native` when built and its loader (recorded in `bin/handoffs-native.interp`) exists, else the Python launcher `bin/handoffs`. |
+| `bin/build-native`, `bin/build-native-nix` | Build `rust/` into `bin/handoffs-native` with cargo or with the flake, and record its loader with `bin/native-interp`. |
 | `handoffs/` | Python package, standard library only. `cli.py` is the parser and dispatch, `herdr.py` the only Herdr client. |
 | `rust/src/` | Native port, one module per Python module (plus `util`, `term`, `error`, `debug`, generated `help.rs`). |
 | `tests/` | `unittest` suite: unit, black-box CLI, Python/Rust parity and boundary tests, with fakes and fixtures. |
@@ -33,7 +33,7 @@ nix shell nixpkgs#ruff -c ruff check .                               # lint only
 python3 tools/gen_help.py                                            # after changing a command or option in cli.py
 ```
 
-The Python suite has about 350 tests and takes two to three minutes. `HANDOFFS_BIN` must be absolute. Native
+The Python suite has about 360 tests and takes two to three minutes. `HANDOFFS_BIN` must be absolute. Native
 tests are skipped when no binary exists, so build first. One file: `python3 -I -B -m unittest discover -s tests
 -t . -p test_ledger.py` (`-I` drops the current directory from `sys.path`, so `-m unittest tests.x` fails).
 
