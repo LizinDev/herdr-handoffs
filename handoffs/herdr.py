@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import time
+from dataclasses import dataclass
 
 from . import SOURCE
 
@@ -43,15 +44,14 @@ def _error_code(text):
     return err.get("code") if isinstance(err, dict) else None
 
 
+@dataclass(frozen=True)
 class Lookup:
     """Result of an identity read: state is "live" (agent is the record), "gone" (Herdr says it does not exist) or
     "unknown" (Herdr could not be asked: transport error, timeout, other server error)."""
 
-    def __init__(self, state, agent=None, error=None):
-        self.state, self.agent, self.error = state, agent, error
-
-    def __repr__(self):
-        return f"Lookup({self.state!r}, {self.agent!r}, {self.error!r})"
+    state: str
+    agent: dict | None = None
+    error: str | None = None
 
 
 class Subscription:
