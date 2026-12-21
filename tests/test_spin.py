@@ -169,3 +169,44 @@ class Spinner(Case):
             p = subprocess.run([str(NATIVE), "spinner", "--stop"], env=env, capture_output=True, timeout=10)
             self.assertEqual(p.returncode, 0)
             self.assertIsNotNone(old.poll(), "--stop returned while the old spinner still ran")
+
+    @unittest.skipUnless(NATIVE.is_file(), f"no native build at {NATIVE}")
+    def test_sigterm_wakes_a_long_frame_wait(self):
+        """The frame wait is one poll(2) on a self-pipe: no wake-ups while it waits, and SIGTERM ends it at once."""
+        import signal
+
+        from handoffs import PLUGIN_ID
+        state = self.tmp / "fake-herdr.json"
+        state.write_text(json.dumps({"agents": {}, "screens": {}, "calls": [], "tabs": {}, "panes_extra": [],
+                                     "next": 5, "start_result": "ok", "plugins": [], "fail": {},
+                                     "fail_mode": "refused", "seq": 0}))
+        conf = self.tmp / "conf3"
+        conf.mkdir()
+        (conf / "config.json").write_text(json.dumps({"agent_marks": True, "spinner": FRAMES, "spinner_ms": 5000}))
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.tmp),
+               "XDG_STATE_HOME": str(self.tmp / "s3"), "HANDOFFS_CONFIG_DIR": str(conf),
+               "HERDR_SOCKET_PATH": self.sock.path, "FAKE_HERDR_STATE": str(state),
+               "HERDR_BIN_PATH": str(ROOT / "tests" / "fake_herdr_cli.py")}
+        pidfile = self.tmp / "s3" / "herdr" / "plugins" / PLUGIN_ID / spin.PIDFILE
+        proc = subprocess.Popen([str(NATIVE), "spinner"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if pidfile.exists() and pidfile.read_text().strip() == str(proc.pid):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.5)   # the first frame is drawn; the 5 s wait has started
+
+            def switches():
+                status = Path(f"/proc/{proc.pid}/status").read_text()
+                return int(next(ln.split()[1] for ln in status.splitlines() if ln.startswith("voluntary_ctxt")))
+            before = switches()
+            time.sleep(1.0)
+            self.assertLess(switches() - before, 10, "the wait woke up repeatedly (a step sleep, not one poll)")
+            t0 = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertLess(time.monotonic() - t0, 0.5, "SIGTERM did not end the frame wait at once")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
