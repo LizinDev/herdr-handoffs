@@ -132,8 +132,9 @@ nix develop        # NixOS: cargo, rustc, clippy, rustfmt, python3, less   (or: 
 bin/build-native
 HANDOFFS_BIN="$PWD/rust/target/release/handoffs" python3 -I -B -m unittest discover -s tests -t .
 cargo test --release --manifest-path rust/Cargo.toml       # unit tests of the native helpers
-ruff check .                                               # lint (ruff.toml; the code is not ruff-formatted)
-cargo fmt --check --manifest-path rust/Cargo.toml && cargo clippy --manifest-path rust/Cargo.toml
+nix shell nixpkgs#ruff -c ruff check .                     # lint (ruff.toml; not in the dev shell; no ruff format)
+cargo fmt --check --manifest-path rust/Cargo.toml
+cargo clippy --release --locked --all-targets --manifest-path rust/Cargo.toml
 ```
 
 The Python suite has about 350 tests and takes two to three minutes. It needs no live Herdr: every test runs with
