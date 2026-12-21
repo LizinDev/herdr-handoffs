@@ -731,6 +731,52 @@ pub fn plugin_context() -> Value {
     }
 }
 
+static WAKE_R: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static WAKE_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Called from a SIGTERM handler, on whichever thread got the signal: wakes `sleep_unless` (write(2) is
+/// async-signal-safe).
+pub fn wake() {
+    let fd = WAKE_W.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        unsafe {
+            libc::write(fd, b"x".as_ptr() as *const libc::c_void, 1);
+        }
+    }
+}
+
+/// Sleep up to `secs`, or until a signal handler sets `flag` and calls `wake()`. One poll(2) on a self-pipe per
+/// wait instead of waking every 50–100 ms to look at the flag. The pipe exists before the flag is
+/// checked, so a signal before the poll leaves it readable and the reaction stays immediate.
+pub fn sleep_unless(flag: &std::sync::atomic::AtomicBool, secs: f64) {
+    use std::sync::atomic::Ordering;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
+    if WAKE_R.load(Ordering::SeqCst) < 0 {
+        let mut fds = [-1; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } == 0 {
+            WAKE_R.store(fds[0], Ordering::SeqCst);
+            WAKE_W.store(fds[1], Ordering::SeqCst);
+        }
+    }
+    let rfd = WAKE_R.load(Ordering::SeqCst);
+    while !flag.load(Ordering::SeqCst) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        if rfd < 0 {
+            // No pipe: the old way, a short sleep and a look at the flag.
+            std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
+            continue;
+        }
+        let mut p = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
+        let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        unsafe {
+            libc::poll(&mut p, 1, ms);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

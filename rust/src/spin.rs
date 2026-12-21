@@ -112,6 +112,7 @@ static TERM: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_term(_: libc::c_int) {
     TERM.store(true, Ordering::Relaxed);
+    crate::util::wake();
 }
 
 /// The loop: 0 (turned off, ticks done, SIGTERM, or another spinner runs) or 1 (Herdr unreachable).
@@ -161,12 +162,7 @@ pub fn run(herdr: &Herdr, ledger: &Ledger, ticks: Option<usize>) -> i32 {
             checked = std::time::Instant::now();
         }
         let wait = if prev.is_empty() { 1.0 } else { interval(&cfg) };
-        let mut slept = 0.0;
-        while slept < wait && !TERM.load(Ordering::Relaxed) {
-            let step = (wait - slept).min(0.05);
-            std::thread::sleep(std::time::Duration::from_secs_f64(step));
-            slept += step;
-        }
+        crate::util::sleep_unless(&TERM, wait);
     }
     if !prev.is_empty() {
         if let Ok(live) = live_map(herdr) {
