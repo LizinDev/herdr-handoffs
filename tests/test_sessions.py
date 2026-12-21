@@ -9,6 +9,7 @@ import datetime as dt
 import os
 
 from handoffs import assess, board, display, hook
+from handoffs.herdr import Lookup
 from handoffs.ledger import Ledger
 from handoffs.observer import Observer
 from tests.base import Case, iso
@@ -213,3 +214,14 @@ class AgentMarks(Case):
         self.assertEqual(g("done", {"done": ""}), "+")                         # empty: the base set (ascii)
         self.assertEqual(g("done", {"base": "nope"}), "+")
         self.assertEqual(display.canonical(None, "done"), ("done", "turn done"))
+
+
+class LookupSemantics(Case):
+    def test_identity_equality_and_hashing(self):
+        a, b = Lookup("gone"), Lookup("gone")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, a)
+        live = Lookup("live", {"pane_id": "w1:p1"})
+        self.assertEqual(len({a, b, live}), 3)   # hashable by identity, even with a dict inside
+        live.agent = None                         # fields stay assignable
+        self.assertEqual(repr(Lookup("unknown", error="boom")), "Lookup('unknown', None, 'boom')")
