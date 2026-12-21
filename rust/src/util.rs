@@ -312,15 +312,53 @@ pub fn loads(t: &str) -> Option<Value> {
     serde_json::from_str(t.trim_matches(|c: char| c.is_ascii_whitespace())).ok()
 }
 
-/// `loads`, but reads what Python's `json.loads` reads and serde_json refuses: a number outside the f64 range
-/// (`1e400`, a 400-digit integer) and the `NaN`, `Infinity`, `-Infinity` literals become `null`, so one such field
-/// no longer drops the whole document. Python keeps them as values that its range checks then reject, so the
-/// fields that were valid read the same in both builds. The rewrite runs only when the strict parse fails.
+/// `loads`, but for the status line's input it reads what Python's `json.loads` reads in one more case: a number
+/// outside the f64 range (`1e400`, a 400-digit integer) and the `NaN`, `Infinity`, `-Infinity` literals become
+/// `null`, so one such field no longer drops the whole document. Python keeps them as values that its range checks
+/// then reject, so the fields that were valid read the same in both builds. Only tokens that are exact JSON numbers
+/// are rewritten: a malformed one (`-`, `1.2.3`, `1e`) still fails the parse, as in Python. An integer of more than
+/// 4300 digits fails it too, like Python's default int limit (`json.loads` raises). The rewrite runs only when the
+/// strict parse fails. Other serde/Python differences (lone surrogates, nesting depth) are not covered.
 pub fn loads_lenient(t: &str) -> Option<Value> {
-    loads(t).or_else(|| loads(&null_unrepresentable(t)))
+    loads(t).or_else(|| loads(&null_unrepresentable(t)?))
 }
 
-fn null_unrepresentable(t: &str) -> String {
+/// Python's default limit on the digits of an int parsed from text (`sys.get_int_max_str_digits()`).
+const PY_INT_MAX_DIGITS: usize = 4300;
+
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, the JSON number grammar, on the whole token.
+fn json_number(tok: &[u8]) -> bool {
+    let digits = |i: usize| tok[i.min(tok.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut i = usize::from(tok.first() == Some(&b'-'));
+    match tok.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => i += digits(i),
+        _ => return false,
+    }
+    if tok.get(i) == Some(&b'.') {
+        let n = digits(i + 1);
+        if n == 0 {
+            return false;
+        }
+        i += 1 + n;
+    }
+    if matches!(tok.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(tok.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let n = digits(i);
+        if n == 0 {
+            return false;
+        }
+        i += n;
+    }
+    i == tok.len()
+}
+
+/// The text with every non-finite number and NaN/Infinity literal outside strings replaced by `null`. None when an
+/// integer is longer than Python accepts.
+fn null_unrepresentable(t: &str) -> Option<String> {
     let b = t.as_bytes();
     let mut out = String::with_capacity(t.len());
     let (mut i, mut start) = (0, 0);
@@ -336,18 +374,20 @@ fn null_unrepresentable(t: &str) -> String {
             continue;
         }
         let word = |w: &str| b[i..].starts_with(w.as_bytes());
-        let len = if c == b'-' || c.is_ascii_digit() {
-            if word("-Infinity") {
-                9
-            } else {
-                let n = b[i..].iter().take_while(|&&x| x.is_ascii_digit() || b"+-.eE".contains(&x)).count();
-                let finite = t[i..i + n].parse::<f64>().is_ok_and(f64::is_finite);
-                if finite {
-                    i += n;
-                    continue;
-                }
-                n
+        let len = if word("-Infinity") {
+            9
+        } else if c == b'-' || c.is_ascii_digit() {
+            let n = b[i..].iter().take_while(|&&x| x.is_ascii_digit() || b"+-.eE".contains(&x)).count();
+            let tok = &t[i..i + n];
+            let integer = !tok.contains(['.', 'e', 'E']);
+            if json_number(tok.as_bytes()) && integer && tok.trim_start_matches('-').len() > PY_INT_MAX_DIGITS {
+                return None;
             }
+            if !json_number(tok.as_bytes()) || tok.parse::<f64>().is_ok_and(f64::is_finite) {
+                i += n; // a finite number stays; a malformed token stays for serde to refuse
+                continue;
+            }
+            n
         } else if word("NaN") {
             3
         } else if word("Infinity") {
@@ -362,7 +402,7 @@ fn null_unrepresentable(t: &str) -> String {
         start = i;
     }
     out.push_str(&t[start.min(t.len())..]);
-    out
+    Some(out)
 }
 
 // ---- time ------------------------------------------------------------------------------------------------------
@@ -880,6 +920,16 @@ mod tests {
         assert_eq!((v["f"].as_i64(), v["g"].as_str()), (Some(20), Some("1e400 NaN")));
         assert_eq!(loads_lenient(r#"{"s": "a\"b", "n": 1.5e3}"#).unwrap()["n"].as_f64(), Some(1500.0));
         assert!(loads_lenient("{not json").is_none());
+        for bad in ["-", "1.2.3", "1e", "1-2", "01", "1.", ".5", "+1", "1e+", "-Infinityx"] {
+            assert!(loads_lenient(&format!(r#"{{"x": {bad}, "y": 1e400}}"#)).is_none(), "{bad}");
+        }
+        let digits = |n: usize| format!("1{}", "0".repeat(n - 1));
+        assert!(loads_lenient(&format!(r#"{{"x": {}, "y": NaN}}"#, digits(4300))).is_some());
+        assert!(loads_lenient(&format!(r#"{{"x": -{}, "y": NaN}}"#, digits(4301))).is_none());
+        assert!(loads_lenient(&format!(r#"{{"x": {}e0, "y": NaN}}"#, digits(5000))).is_some()); // a float: no limit
+        for good in ["0", "-0", "1.5e-3", "-12E+2", "1e400", "-1e400"] {
+            assert!(json_number(good.as_bytes()), "{good}");
+        }
         assert!(loads_lenient("{é: NaN, \"k\": 1e400}").is_none()); // stray non-ASCII outside a string: no panic
         assert!(loads_lenient(r#"{"x": "unterminated"#).is_none());
     }

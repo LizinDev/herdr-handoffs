@@ -317,6 +317,21 @@ class StatusLine(SockCase):
                 self.assertEqual(self.line(argv, None, raw=raw, HERDR_SOCKET_PATH=str(self.tmp / "none.sock")),
                                  "7d 70%\n")
 
+    def test_malformed_numbers_and_huge_ints_fail_like_python(self):
+        builds = [[sys.executable, "-I", "-B", str(ROOT / "bin" / "handoffs")]] + ([[str(NATIVE)]] if NATIVE.exists()
+                                                                                   else [])
+        rl = '"rate_limits": {"five_hour": {"used_percentage": 20, "resets_at": 1}}'
+        cases = {"-": "\n", "1.2.3": "\n", "1e": "\n", "1-2": "\n", "01": "\n",
+                 "1" + "0" * 4300: "\n",            # 4301 digits: over Python's int limit, json.loads raises
+                 "1" + "0" * 4299: "5h 20%\n",      # 4300 digits: read, then out of range
+                 "1" + "0" * 5000 + "e0": "5h 20%\n", "-1e400": "5h 20%\n"}
+        for tok, want in cases.items():
+            raw = f'{{{rl}, "context_window": {{"used_percentage": {tok}}}}}'
+            for argv in builds:
+                with self.subTest(argv[-1], tok=tok[:12], n=len(tok)):
+                    self.assertEqual(self.line(argv, None, raw=raw, HERDR_SOCKET_PATH=str(self.tmp / "none.sock")),
+                                     want)
+
     def test_pct_rejects_what_is_not_a_percentage(self):
         from handoffs import board
         for v in (10**400, -10**400, float("nan"), float("inf"), -1, 1000.5, True, "50", None):
