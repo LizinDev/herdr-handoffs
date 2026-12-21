@@ -7,6 +7,7 @@ escaping). HANDOFFS_STATE_DIR / HANDOFFS_CONFIG_DIR override both (tests).
 """
 import json
 import os
+import time
 from pathlib import Path
 
 from . import PLUGIN_ID
@@ -102,7 +103,6 @@ def wait_gone(pid, proc=Path("/proc"), timeout=3.0):
     """After a SIGTERM: wait until the process is gone (a detached worker holds its lock until it exits, so one
     started right after a stop would otherwise find the lock taken and exit at once). True only on a confirmed
     exit; False when it is still running at the deadline."""
-    import time
     end = time.monotonic() + timeout
     while process_alive(pid, proc) and time.monotonic() < end:
         time.sleep(0.05)

@@ -371,7 +371,6 @@ def ui(stdscr, herdr, ledger, cfg):
 
 def reply_popup(herdr, ledger):
     """`reply` pane: the focused agent's last reply (or the newest finished hand-off's) in less."""
-    import json
     ctx = json.loads(os.environ.get("HERDR_PLUGIN_CONTEXT_JSON") or "{}")
     target = ctx.get("focused_pane_id") if ctx.get("focused_pane_agent") else None
     if not target:
@@ -411,7 +410,7 @@ def start_popup(herdr, ledger, ask=input, say=print, candidates=None):
     """`start` pane: pick a brief, the kind and a name, confirm, start. Nothing happens before the final 'y', and the
     final name goes through the same checks as the default one (plan_start/replan, then start() under the lock)."""
     import glob
-    ctx = __import__("json").loads(os.environ.get("HERDR_PLUGIN_CONTEXT_JSON") or "{}")
+    ctx = json.loads(os.environ.get("HERDR_PLUGIN_CONTEXT_JSON") or "{}")
     if candidates is None:
         root = glob.escape(os.path.expanduser(paths.config().get("briefs_dir") or DEFAULT_BRIEFS))
         candidates = sorted(glob.glob(root + "/*/**/*BRIEF*.md", recursive=True)
