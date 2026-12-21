@@ -4,6 +4,7 @@ host C library's wcwidth (glibc, Unicode tables of its version), so the Python a
 identically without a dependency (review 18/11, L04). Run on a glibc host with a UTF-8 locale available:
     python3 tools/gen_widths.py
 """
+import argparse
 import ctypes
 import ctypes.util
 import locale
@@ -31,7 +32,9 @@ def ranges(width, libc):
     return out
 
 
-def main():
+def main(argv=None):
+    argparse.ArgumentParser(prog="gen_widths.py", description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args(argv)
     locale.setlocale(locale.LC_ALL, "C.UTF-8")
     libc = ctypes.CDLL(ctypes.util.find_library("c"))
     libc.wcwidth.argtypes = [ctypes.c_wchar]

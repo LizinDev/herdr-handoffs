@@ -4,6 +4,7 @@ so both builds document the same commands and options. Run after changing a comm
     python3 tools/gen_help.py
 tests/test_agent_json.py fails when rust/src/help.rs is out of date.
 """
+import argparse
 import sys
 from pathlib import Path
 
@@ -31,5 +32,11 @@ def render():
     return "\n".join(out)
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    argparse.ArgumentParser(prog="gen_help.py", description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args(argv)
     (ROOT / "rust" / "src" / "help.rs").write_text(render())
+
+
+if __name__ == "__main__":
+    main()

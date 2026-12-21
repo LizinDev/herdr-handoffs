@@ -347,6 +347,20 @@ class Parity(Scenarios):
 
 
 class Help(unittest.TestCase):
+    def test_generator_help_writes_nothing(self):
+        import importlib.util
+        from unittest import mock
+        for name in ("gen_help", "gen_widths"):
+            with self.subTest(name):
+                spec = importlib.util.spec_from_file_location(f"_{name}", ROOT / "tools" / f"{name}.py")
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                with mock.patch.object(Path, "write_text") as write, mock.patch("sys.stdout"), \
+                        self.assertRaises(SystemExit) as done:
+                    mod.main(["--help"])
+                self.assertEqual(done.exception.code, 0)
+                write.assert_not_called()
+
     def test_help_rs_is_generated_from_the_parser(self):
         sys.path.insert(0, str(ROOT / "tools"))
         try:
