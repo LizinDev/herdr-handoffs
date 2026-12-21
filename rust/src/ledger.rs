@@ -288,8 +288,11 @@ impl Ledger {
                 unsupported += 1;
                 continue;
             }
-            if !r["attempt"].is_string() || !r["seq"].is_i64() || !r["ts"].is_string()
-                || (r["event"] == "phase" && !r["phase"].as_str().is_some_and(|p| PHASES.contains(&p))) {
+            if !r["attempt"].is_string()
+                || !r["seq"].is_i64()
+                || !r["ts"].is_string()
+                || (r["event"] == "phase" && !r["phase"].as_str().is_some_and(|p| PHASES.contains(&p)))
+            {
                 corrupt += 1;
                 continue;
             }

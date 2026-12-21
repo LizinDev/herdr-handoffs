@@ -684,7 +684,11 @@ pub fn with(base: &Value, extra: Vec<(&str, Value)>) -> Value {
 
 /// Clamp `secs` to a finite duration in `[lo, i32::MAX]` so `Duration::from_secs_f64` never panics.
 pub fn finite_secs(secs: f64, lo: f64) -> f64 {
-    if secs.is_finite() { secs.clamp(lo, i32::MAX as f64) } else { lo }
+    if secs.is_finite() {
+        secs.clamp(lo, i32::MAX as f64)
+    } else {
+        lo
+    }
 }
 
 pub fn flock_retry(fd: libc::c_int, op: libc::c_int) -> bool {
@@ -699,8 +703,8 @@ pub fn flock_retry(fd: libc::c_int, op: libc::c_int) -> bool {
 }
 
 pub fn poll_retry(pfd: &mut libc::pollfd, timeout_ms: i32) -> io::Result<i32> {
-    let deadline = (timeout_ms > 0)
-        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
+    let deadline =
+        (timeout_ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
     loop {
         let ms = match deadline {
             Some(end) => {

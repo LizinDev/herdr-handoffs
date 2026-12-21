@@ -667,8 +667,15 @@ mod tests {
     #[test]
     fn ack_must_be_a_whole_object_line_with_a_result() {
         // Same rule as handoffs/herdr.py subscribe(): these all fail there too.
-        for bad in [&b"{\"result\":{}}"[..], b"{\"result\":\"\xff\"}\n", b"{\"error\":\"x\",\"result\":{}}\n",
-                    b"[]\n", b"{}\n", b"not json\n", b""] {
+        for bad in [
+            &b"{\"result\":{}}"[..],
+            b"{\"result\":\"\xff\"}\n",
+            b"{\"error\":\"x\",\"result\":{}}\n",
+            b"[]\n",
+            b"{}\n",
+            b"not json\n",
+            b"",
+        ] {
             let bad: &'static [u8] = Box::leak(bad.to_vec().into_boxed_slice());
             assert!(subscribed(bad).is_err(), "accepted {:?}", String::from_utf8_lossy(bad));
         }
@@ -677,7 +684,8 @@ mod tests {
 
     #[test]
     fn non_object_lines_are_not_events() {
-        let mut sub = subscribed(b"{\"result\":{}}\nnull\n[]\n{\"event\":\"pane.closed\",\"data\":{}}\n{\"x\":").unwrap();
+        let mut sub =
+            subscribed(b"{\"result\":{}}\nnull\n[]\n{\"event\":\"pane.closed\",\"data\":{}}\n{\"x\":").unwrap();
         assert!(matches!(sub.next(), Ok(Next::Event(v)) if v["event"] == "pane.closed"));
         // The unfinished last line is dropped at EOF, as in Python.
         assert!(matches!(sub.next(), Ok(Next::Closed)));

@@ -139,11 +139,7 @@ pub fn codex_file(session: Option<&str>, cwd: Option<&str>, since: Option<&str>)
 pub fn agy_file(session: Option<&str>) -> Option<PathBuf> {
     let sid = session.filter(|s| valid_session(s))?;
     let root = root("AGY_BRAIN", ".gemini/antigravity-cli/brain");
-    let p = root
-        .join(sid)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
+    let p = root.join(sid).join(".system_generated").join("logs").join("transcript.jsonl");
     inside_file(&p, &root).then_some(p)
 }
 

@@ -438,7 +438,9 @@ fn prune(st: &mut Value, now: i64, cfg: &Value) {
         }
     }
     if let Some(stopped) = st.get_mut("stopped").and_then(|v| v.as_object_mut()) {
-        stopped.retain(|_, t| t.as_i64().is_some_and(|t| now.saturating_sub(t) <= 4_i64.saturating_mul(ttl)) && !t.is_f64());
+        stopped.retain(|_, t| {
+            t.as_i64().is_some_and(|t| now.saturating_sub(t) <= 4_i64.saturating_mul(ttl)) && !t.is_f64()
+        });
     }
 }
 

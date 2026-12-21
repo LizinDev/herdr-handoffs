@@ -411,10 +411,12 @@ pub fn ranked(herdr: &Herdr, ledger: &Ledger) -> Result<Vec<(i32, Value)>> {
         }
     }
     // Same key as Python: priority, then the phase's ISO timestamp (oldest first; missing sorts first).
-    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| {
-        let ts = |e: &Value| g(e, "phase_ts").as_str().unwrap_or("").to_string();
-        ts(&a.1).cmp(&ts(&b.1))
-    }));
+    out.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            let ts = |e: &Value| g(e, "phase_ts").as_str().unwrap_or("").to_string();
+            ts(&a.1).cmp(&ts(&b.1))
+        })
+    });
     Ok(out)
 }
 

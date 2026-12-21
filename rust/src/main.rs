@@ -784,10 +784,7 @@ mod tests {
         assert!(p(&["watch", "A", "--timeout", "-1e3"]).is_err());
         assert!(p(&["watch", "A", "--timeout", "-1."]).is_err());
         assert_eq!(p(&["watch", "-1e3"]).unwrap().pos, ["-1e3"]);
-        assert_eq!(
-            p(&["spinner", "--ticks", "abc"]).err().unwrap(),
-            "argument --ticks: invalid int value: 'abc'"
-        );
+        assert_eq!(p(&["spinner", "--ticks", "abc"]).err().unwrap(), "argument --ticks: invalid int value: 'abc'");
         assert_eq!(p(&["spinner", "--ticks", "-1"]).unwrap().opt("--ticks"), Some("-1"));
         assert_eq!(
             p(&["watch", "A", "--timeout", "-1abc"]).err().unwrap(),

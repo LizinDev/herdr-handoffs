@@ -98,9 +98,7 @@ impl Term {
         if ready == 0 {
             return Ok(None);
         }
-        if pfd.revents & libc::POLLIN == 0
-            && pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
-        {
+        if pfd.revents & libc::POLLIN == 0 && pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let mut b = [0u8; 1];

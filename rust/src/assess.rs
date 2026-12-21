@@ -314,7 +314,9 @@ pub fn evaluate(entry: &Value, live: Option<&Lookup>, facts: &Facts, now: Ts, cf
             }
             if let Some((w, resets)) = transcripts::limit_hit(t, now.secs()) {
                 let when = match num(&resets) {
-                    Some(x) if truthy(&resets) && (-62135596800.0..253402300800.0).contains(&x) => Ts::local_secs(x).strftime("%H:%M"),
+                    Some(x) if truthy(&resets) && (-62135596800.0..253402300800.0).contains(&x) => {
+                        Ts::local_secs(x).strftime("%H:%M")
+                    }
                     _ => "?".into(),
                 };
                 return go(

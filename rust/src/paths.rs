@@ -98,8 +98,9 @@ pub fn config() -> Value {
 /// cfg.get(k, default) as a number.
 pub fn cfg_f(cfg: &Value, k: &str, default: f64) -> f64 {
     match cfg.get(k) {
-        Some(Value::Number(n)) => n.as_f64().filter(|v| (0.0..=i32::MAX as f64).contains(v)
-            && (k != "tick_s" || *v > 0.0)).unwrap_or(default),
+        Some(Value::Number(n)) => {
+            n.as_f64().filter(|v| (0.0..=i32::MAX as f64).contains(v) && (k != "tick_s" || *v > 0.0)).unwrap_or(default)
+        }
         _ => default,
     }
 }
