@@ -82,7 +82,7 @@ impl<'a> Observer<'a> {
         if !l.is_live() {
             return Some(l);
         }
-        let mut a = l.agent.clone();
+        let mut a = l.agent;
         if truthy(g(entry, "status")) {
             a["agent_status"] = g(entry, "status").clone();
         }
@@ -249,7 +249,7 @@ impl<'a> Observer<'a> {
                     return Ok(Some(phase));
                 }
             } else if detached
-                && matches!(res.status(), Some("working") | Some("blocked"))
+                && matches!(res.status(), Some("working" | "blocked"))
                 && self.live.as_ref().map(|l| l.is_live()).unwrap_or(false)
             {
                 return Ok(Some(phase)); // left idle: the next idle/done hook starts a new observer

@@ -376,7 +376,7 @@ impl Ledger {
                 }
                 "status" => {
                     let st = g(&r, "status").clone();
-                    let idle = |v: &Value| matches!(v.as_str(), Some("idle") | Some("done"));
+                    let idle = |v: &Value| matches!(v.as_str(), Some("idle" | "done"));
                     if idle(&st) && !idle(&e["status"]) {
                         e["idle_since"] = ts.clone();
                     } else if !idle(&st) {

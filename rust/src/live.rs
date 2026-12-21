@@ -599,7 +599,7 @@ fn int_or_null(v: &Value) -> bool {
 
 fn valid_child(c: &Value) -> bool {
     c.is_object()
-        && matches!(c["state"].as_str(), Some("running") | Some("done"))
+        && matches!(c["state"].as_str(), Some("running" | "done"))
         && c["seen"].as_i64().is_some()
         && (c["state"] != "done" || c["end"].as_i64().is_some())
         && (c.get("type").is_none() || c["type"].is_string())

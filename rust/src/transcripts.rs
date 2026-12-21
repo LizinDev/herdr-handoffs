@@ -176,7 +176,7 @@ pub fn claude_usage(path: &Path) -> Value {
     for f in &files {
         for r in iter_json(f) {
             let typ = g(&r, "type").as_str();
-            if truthy(g(&r, "timestamp")) && matches!(typ, Some("user") | Some("assistant")) {
+            if truthy(g(&r, "timestamp")) && matches!(typ, Some("user" | "assistant")) {
                 stamps.push(g(&r, "timestamp").clone());
             }
             let m = g(&r, "message");
@@ -398,10 +398,10 @@ pub fn codex(path: &Path) -> Value {
         if truthy(&effort) {
             json!(format!("{} {}", crate::util::pystr(&model), crate::util::pystr(&effort)))
         } else {
-            model.clone()
+            model
         }
     } else {
-        model.clone()
+        model
     };
     obj(vec![
         ("agent", json!("codex")),
@@ -439,7 +439,7 @@ pub fn agy(path: &Path) -> Value {
     let mut stamps: Vec<Value> = vec![];
     for r in iter_json(path) {
         let typ = g(&r, "type").as_str();
-        if truthy(g(&r, "created_at")) && matches!(typ, Some("USER_INPUT") | Some("PLANNER_RESPONSE")) {
+        if truthy(g(&r, "created_at")) && matches!(typ, Some("USER_INPUT" | "PLANNER_RESPONSE")) {
             stamps.push(g(&r, "created_at").clone());
         }
         if typ != Some("PLANNER_RESPONSE") {

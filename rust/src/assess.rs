@@ -257,7 +257,7 @@ pub fn evaluate(entry: &Value, live: Option<&Lookup>, facts: &Facts, now: Ts, cf
         }
         return Eval { phase: Some("working".into()), detail: String::new(), source: herdr_src, ..out };
     }
-    if !matches!(st, Some("idle") | Some("done")) {
+    if !matches!(st, Some("idle" | "done")) {
         return Eval { pending: Some(format!("status {}", pyrepr(&status))), ..out };
     }
 
@@ -347,7 +347,7 @@ pub fn evaluate(entry: &Value, live: Option<&Lookup>, facts: &Facts, now: Ts, cf
     if rstate == "none" || rstate == "ok" {
         return go(
             "completed",
-            ack.clone(),
+            ack,
             with(
                 &tr_src,
                 vec![

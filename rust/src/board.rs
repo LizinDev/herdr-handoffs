@@ -356,7 +356,7 @@ pub fn status_line(
     }
     let others: Vec<&Value> = rws.iter().filter(|r| g(r, "pane").as_str() != self_pane).collect();
     let need: Vec<&&Value> = others.iter().filter(|r| r["section"].as_i64() == Some(0)).collect();
-    let work = others.iter().filter(|r| matches!(r["state"].as_str(), Some("working") | Some("starting"))).count();
+    let work = others.iter().filter(|r| matches!(r["state"].as_str(), Some("working" | "starting"))).count();
     if let Some(n) = need.first() {
         let st = pystr(&n["state"]);
         // a name the agent was given; never a terminal title (board.py status_line)

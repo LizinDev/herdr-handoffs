@@ -198,7 +198,7 @@ pub fn start(plan: &Value, herdr: &Herdr, ledger: &Ledger) -> Result<Value> {
     let ok = live.is_live()
         && g(&a, "pane_id").as_str() == Some(&pane)
         && g(&a, "name").as_str() == Some(&name)
-        && matches!(st, Some("idle") | Some("done"))
+        && matches!(st, Some("idle" | "done"))
         && !err_s.contains("not_ready");
     if !ok {
         // blocked at startup, or the status/identity cannot be confirmed: never prompt blind
@@ -298,7 +298,7 @@ pub fn prompt_pending(attempt: &str, herdr: &Herdr, ledger: &Ledger) -> Result<(
             pyrepr(&want)
         ));
     }
-    if !matches!(g(a, "agent_status").as_str(), Some("idle") | Some("done")) {
+    if !matches!(g(a, "agent_status").as_str(), Some("idle" | "done")) {
         return action(format!(
             "{attempt}: the agent is {}, not ready; answer its prompt first",
             pyrepr(g(a, "agent_status"))

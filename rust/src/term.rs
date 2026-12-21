@@ -154,7 +154,7 @@ impl Term {
         let q = crate::util::cut(&format!("{question} [y/N] "), w.saturating_sub(1));
         self.put(h.saturating_sub(1), &q, &[1]);
         self.flush();
-        matches!(self.key(-1), Key::Char('y') | Key::Char('Y'))
+        matches!(self.key(-1), Key::Char('y' | 'Y'))
     }
 }
 

@@ -95,9 +95,9 @@ pub fn pyrepr(v: &Value) -> String {
 
 pub fn pyfloat(f: f64) -> String {
     if f.is_finite() && f == f.trunc() && f.abs() < 1e16 {
-        format!("{:.1}", f)
+        format!("{f:.1}")
     } else {
-        format!("{}", f)
+        format!("{f}")
     }
 }
 
@@ -250,7 +250,7 @@ impl Formatter for PyFmt {
                 w.write_all(&[c as u8])?;
             } else {
                 for u in c.encode_utf16(&mut buf) {
-                    write!(w, "\\u{:04x}", u)?;
+                    write!(w, "\\u{u:04x}")?;
                 }
             }
         }
@@ -266,7 +266,7 @@ fn pyfloat_json(f: f64) -> String {
     if f.is_infinite() {
         return if f > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
-    let r = format!("{:?}", f); // shortest round-trip, e.g. 0.1, 1e16 -> "1e16"
+    let r = format!("{f:?}"); // shortest round-trip, e.g. 0.1, 1e16 -> "1e16"
     if r.contains('e') {
         // Python: 1e+16, 1e-07
         let (m, e) = r.split_once('e').unwrap();
@@ -276,7 +276,7 @@ fn pyfloat_json(f: f64) -> String {
     let a = f.abs();
     if a != 0.0 && (a >= 1e16 || a < 1e-4) {
         // Python switches to exponent notation at 1e16 and below 1e-4
-        let e = format!("{:e}", f);
+        let e = format!("{f:e}");
         let (m, ex) = e.split_once('e').unwrap();
         let ei: i32 = ex.parse().unwrap_or(0);
         return format!("{}e{}{:02}", m, if ei < 0 { "-" } else { "+" }, ei.abs());
@@ -392,7 +392,7 @@ impl Ts {
     /// isoformat() (microseconds only when not zero)
     pub fn iso(&self) -> String {
         let (y, mo, d, h, mi, s, us) = self.parts();
-        let frac = if us != 0 { format!(".{:06}", us) } else { String::new() };
+        let frac = if us != 0 { format!(".{us:06}") } else { String::new() };
         format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{}", y, mo, d, h, mi, s, frac, self.zone())
     }
     /// strftime for %H %M %S %d %m %Y in this time's own offset.
@@ -406,12 +406,12 @@ impl Ts {
                 continue;
             }
             match it.next() {
-                Some('H') => o.push_str(&format!("{:02}", h)),
-                Some('M') => o.push_str(&format!("{:02}", mi)),
-                Some('S') => o.push_str(&format!("{:02}", s)),
-                Some('d') => o.push_str(&format!("{:02}", d)),
-                Some('m') => o.push_str(&format!("{:02}", mo)),
-                Some('Y') => o.push_str(&format!("{:04}", y)),
+                Some('H') => o.push_str(&format!("{h:02}")),
+                Some('M') => o.push_str(&format!("{mi:02}")),
+                Some('S') => o.push_str(&format!("{s:02}")),
+                Some('d') => o.push_str(&format!("{d:02}")),
+                Some('m') => o.push_str(&format!("{mo:02}")),
+                Some('Y') => o.push_str(&format!("{y:04}")),
                 Some(x) => {
                     o.push('%');
                     o.push(x)
@@ -627,7 +627,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
             h[i] = h[i].wrapping_add(a[i]);
         }
     }
-    h.iter().map(|x| format!("{:08x}", x)).collect()
+    h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
 /// ledger.sha256(text): None for None.

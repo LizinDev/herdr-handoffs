@@ -74,7 +74,7 @@ pub fn handle_event(
     let attempt = g(&entry, "attempt").as_str().unwrap_or("").to_string();
     let mut res = Observer::new(&attempt, herdr, ledger, cfg.clone()).step(true, None, Some(&src))?;
     let e = res.entry.clone().unwrap_or(entry);
-    if matches!(res.status(), Some("idle") | Some("done"))
+    if matches!(res.status(), Some("idle" | "done"))
         && !truthy(g(&e, "closed"))
         && !assess::is(g(&e, "phase"), &STOP)
         && !assess::is(g(&e, "phase"), &assess::WAIT_FOR_PROMPT)
@@ -104,7 +104,7 @@ pub fn refresh_all(herdr: &Herdr, ledger: &Ledger, cfg: &Value, spawn: Spawn) ->
             crate::titles::sync(herdr, &e, cfg); // a gone agent's surviving tab: retry restoring its title (M09)
         }
         let unknown = res.pending().starts_with("herdr unknown");
-        let idle = matches!(res.status(), Some("idle") | Some("done"));
+        let idle = matches!(res.status(), Some("idle" | "done"));
         if (idle || unknown)
             && !truthy(g(&e, "closed"))
             && !assess::is(g(&e, "phase"), &STOP)

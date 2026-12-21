@@ -133,9 +133,9 @@ impl Herdr {
         if p.code != 0 {
             if check {
                 let raw = if !p.stderr.is_empty() {
-                    p.stderr.clone()
+                    p.stderr
                 } else if !p.stdout.is_empty() {
-                    p.stdout.clone()
+                    p.stdout
                 } else {
                     format!("exit {}", p.code)
                 };
