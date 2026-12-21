@@ -3,12 +3,12 @@ transcript fixtures in the formats read on this machine (Claude Code JSONL, Code
 No test touches a live Herdr: Herdr() is always built with runner=FakeHerdr() and a temp socket path."""
 import json
 import os
+import queue
 import shutil
 import socket
 import subprocess
 import tempfile
 import threading
-import queue
 from pathlib import Path
 
 

@@ -6,9 +6,9 @@ import sys
 import unittest
 from pathlib import Path
 
+from handoffs import brief, transcripts
 from tests.base import Case, iso
 from tests.fakes import agy_transcript, claude_transcript, codex_rollout
-from handoffs import transcripts, brief
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "claude"
 # The multiagent skill's reference script. Run read-only (python3 -I -B, no write), never edited from here.
@@ -24,7 +24,7 @@ def script_numbers(path):
     m = re.search(r"files: (\d+)  replies: (\d+)  models: (\{.*\})", out)
     nums = {"files": int(m.group(1)), "replies": int(m.group(2)), "models": ast.literal_eval(m.group(3))}
     for k in KEYS:
-        mk = re.search(rf"^  {k}\s+([\d,]+)$", out, re.M)
+        mk = re.search(rf"^  {k}\s+([\d,]+)$", out, re.MULTILINE)
         nums[k] = int(mk.group(1).replace(",", "")) if mk else 0
     nums["peak"] = int(re.search(r"peak context \(one reply\)\s+([\d,]+)", out).group(1).replace(",", ""))
     mt = re.search(r"= ([\d.]+) min", out)

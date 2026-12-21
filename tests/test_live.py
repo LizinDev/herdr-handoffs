@@ -13,10 +13,10 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.base import Case
-from tests.fakes import FakeSocket
 from handoffs import board, hook, live
 from handoffs.herdr import Herdr
+from tests.base import Case
+from tests.fakes import FakeSocket
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust" / "target" / "release" / "handoffs")
@@ -246,7 +246,7 @@ class Hook(SockCase):
                 (self.cfgdir / "config.json").write_text(json.dumps(ON))
                 self.sock.requests.clear()
 
-                def call(payload, **kw):
+                def call(payload, argv=argv, **kw):
                     p = subprocess.run([*argv, "agent-hook"], input=json.dumps(payload), capture_output=True, text=True,
                                        env=self.env(**kw), timeout=20)
                     self.assertEqual(p.returncode, 0, p.stderr)

@@ -7,10 +7,10 @@ import datetime as dt
 import os
 import threading
 
-from tests.base import Case, iso
-from tests.fakes import claude_transcript
 from handoffs import hook, observer
 from handoffs.observer import Observer
+from tests.base import Case, iso
+from tests.fakes import claude_transcript
 
 A = "X-20261107.a1"
 
@@ -98,9 +98,8 @@ class ObserverRun(Case):
         self.assertNotIn("gone", self.phases())
 
     def test_single_observer_per_attempt(self):
-        with observer.single(A) as first:
-            with observer.single(A) as second:
-                self.assertEqual((first, second), (True, False))
+        with observer.single(A) as first, observer.single(A) as second:
+            self.assertEqual((first, second), (True, False))
         with observer.single(A) as again:
             self.assertTrue(again)
 

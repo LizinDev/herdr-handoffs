@@ -24,7 +24,7 @@ SRC = ROOT / "rust" / "src"
 BIN = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust" / "target" / "release" / "handoffs")
 FAKE = Path(__file__).resolve().parent / "fake_herdr_cli.py"
 STRING = re.compile(r'r#"(?:.|\n)*?"#|"(?:\\.|[^"\\])*"')
-FN = re.compile(r"^\s*(?:pub(?:\(crate\))?\s+)?fn\s+(\w+)", re.M)
+FN = re.compile(r"^\s*(?:pub(?:\(crate\))?\s+)?fn\s+(\w+)", re.MULTILINE)
 
 
 def code(path):
@@ -169,6 +169,7 @@ class Observing(unittest.TestCase):
         """Same order as the Python ranked(): priority, then phase_ts oldest first (regression: Rust kept ledger order)."""
         import datetime as dt
         from unittest import mock
+
         from handoffs.ledger import Ledger
         st = json.loads(self.state.read_text())
         st["agents"]["w1:p7"]["agent_status"] = "idle"

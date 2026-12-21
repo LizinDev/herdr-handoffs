@@ -9,9 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
+from handoffs import live, titles
 from tests.base import Case
 from tests.fakes import FakeSocket
-from handoffs import live, titles
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, "-I", "-B", str(ROOT / "bin/handoffs")]

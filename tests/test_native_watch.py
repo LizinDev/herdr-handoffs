@@ -119,7 +119,7 @@ class NativeWatch(Case):
     def test_needs_user_is_left_to_herdr_when_the_plugin_is_enabled(self):
         self.edit(lambda st: st.update(plugins=[{"plugin_id": "agent.handoffs", "enabled": True}]))
         self.handoff()
-        code, lines = self.drive([(0.2, "blocked"), (0.2, "working"), (0.1, self.reply), (0.0, "idle")])
+        _code, lines = self.drive([(0.2, "blocked"), (0.2, "working"), (0.1, self.reply), (0.0, "idle")])
         self.assertEqual(self.tags(lines), ["COMPLETED"])
 
     def test_exit_on_actionable_for_a_background_command(self):
@@ -135,7 +135,7 @@ class NativeWatch(Case):
 
     def test_server_restart_resubscribes(self):
         self.handoff()
-        code, lines = self.drive([(0.2, lambda: self.sock.events.put(None)), (0.3, self.reply), (0.0, "idle")])
+        code, _lines = self.drive([(0.2, lambda: self.sock.events.put(None)), (0.3, self.reply), (0.0, "idle")])
         self.assertEqual(code, 0)
         self.assertGreaterEqual(sum(1 for r in self.sock.requests if r["method"] == "events.subscribe"), 2)
 

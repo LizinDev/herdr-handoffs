@@ -12,17 +12,15 @@ import itertools
 import json
 import os
 import random
-import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-from tests.base import Case
-from tests.fakes import agy_transcript, claude_transcript, codex_rollout
 from handoffs import actions, assess, board, brief, display, live, transcripts
 from handoffs.herdr import Lookup
 from handoffs.ledger import Ledger
+from tests.base import Case
+from tests.fakes import agy_transcript, claude_transcript, codex_rollout
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust" / "target" / "release" / "handoffs")
@@ -374,15 +372,15 @@ class Parity(Case):
     def test_ledger_fold_of_a_real_shaped_ledger(self):
         extra = [b'{"schema": 2, "seq": 9999, "event": "phase", "attempt": "Z"}\n', b"not json\n",
                  b'{"schema": 1, "seq": 10000, "ts": "t", "event": "phase", "attempt": "nobody", "phase": "gone"}\n',
-                 b'{"schema": 1, "seq": 10002, "ts": "2026-11-17T21:00:00.000-03:00", "event": "created", '
-                 b'"attempt": "S-20261117.a1", "kind": "claude", "name": "s", "pane_id": "w1:p3"}\n',
-                 b'{"schema": 1, "seq": 10003, "ts": "2026-11-17T21:00:01.000-03:00", "event": "status", '
-                 b'"attempt": "S-20261117.a1", "status": "idle", "agent_session": {"agent": "claude", "kind": "id", '
-                 b'"value": "s1"}}\n',
-                 b'{"schema": 1, "seq": 10004, "ts": "2026-11-17T21:00:02.000-03:00", "event": "status", '
-                 b'"attempt": "S-20261117.a1", "status": "idle", "agent_session": {"value": ""}}\n',
-                 b'{"schema": 1, "seq": 10005, "ts": "2026-11-17T21:00:03.000-03:00", "event": "status", '
-                 b'"attempt": "S-20261117.a1", "status": "working", "agent_session": "bad"}\n',
+                 (b'{"schema": 1, "seq": 10002, "ts": "2026-11-17T21:00:00.000-03:00", "event": "created", '
+                  b'"attempt": "S-20261117.a1", "kind": "claude", "name": "s", "pane_id": "w1:p3"}\n'),
+                 (b'{"schema": 1, "seq": 10003, "ts": "2026-11-17T21:00:01.000-03:00", "event": "status", '
+                  b'"attempt": "S-20261117.a1", "status": "idle", "agent_session": {"agent": "claude", "kind": "id", '
+                  b'"value": "s1"}}\n'),
+                 (b'{"schema": 1, "seq": 10004, "ts": "2026-11-17T21:00:02.000-03:00", "event": "status", '
+                  b'"attempt": "S-20261117.a1", "status": "idle", "agent_session": {"value": ""}}\n'),
+                 (b'{"schema": 1, "seq": 10005, "ts": "2026-11-17T21:00:03.000-03:00", "event": "status", '
+                  b'"attempt": "S-20261117.a1", "status": "working", "agent_session": "bad"}\n'),
                  b'{"schema": 1, "seq": 10001, "ts"']
         self.ledger.path.write_bytes(b"".join(extra))
         py = Ledger()

@@ -1,15 +1,15 @@
 """`handoffs watch` over the fake Herdr socket (events.subscribe) and without a socket (bounded polling)."""
 import io
 import os
-import unittest
-from unittest.mock import Mock, patch
 import threading
 import time
+import unittest
+from unittest.mock import Mock, patch
 
-from tests.base import Case, iso
-from tests.fakes import FakeSocket, claude_transcript
 from handoffs import watch
 from handoffs.herdr import Herdr, HerdrError
+from tests.base import Case, iso
+from tests.fakes import FakeSocket, claude_transcript
 
 A = "X-20261107.a1"
 
@@ -111,7 +111,7 @@ class Watch(Case):
     def test_needs_user_is_left_to_herdr_when_the_plugin_is_enabled(self):
         self.fake.plugins = [{"plugin_id": "agent.handoffs", "enabled": True}]
         self.handoff()
-        code, lines = self.drive([(0.1, "blocked"), (0.1, "working"), (0.1, self.reply), (0.0, "idle")])
+        _code, lines = self.drive([(0.1, "blocked"), (0.1, "working"), (0.1, self.reply), (0.0, "idle")])
         self.assertEqual([ln.split()[1] for ln in lines], ["COMPLETED"])
 
     def test_exit_on_actionable_for_a_background_command(self):
@@ -148,7 +148,7 @@ class Watch(Case):
 
     def test_server_restart_resubscribes(self):
         self.handoff()
-        code, lines = self.drive([(0.1, lambda: self.sock.events.put(None)), (0.2, self.reply), (0.0, "idle")])
+        code, _lines = self.drive([(0.1, lambda: self.sock.events.put(None)), (0.2, self.reply), (0.0, "idle")])
         self.assertEqual(code, 0)
         self.assertGreaterEqual(sum(1 for r in self.sock.requests if r["method"] == "events.subscribe"), 2)
 

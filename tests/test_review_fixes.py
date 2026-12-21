@@ -12,10 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.base import Case
-from tests.fakes import FakeSocket
 from handoffs import display, hook, live, paths, titles
 from handoffs.herdr import Herdr, HerdrError
+from tests.base import Case
+from tests.fakes import FakeSocket
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust" / "target" / "release" / "handoffs")

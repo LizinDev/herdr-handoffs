@@ -14,7 +14,6 @@ import io
 import os
 import re
 import socket
-import subprocess
 import tomllib
 import unittest
 from pathlib import Path
@@ -203,8 +202,8 @@ class NoSideEffectsOutsideTheNamedActions(Case):
             self.addCleanup(p.stop)
 
     def scenario(self):
-        from tests.fakes import claude_transcript
         from handoffs import actions, board, hook, observer, watch
+        from tests.fakes import claude_transcript
         for i, status in enumerate(("working", "blocked", "idle", "done", "unknown")):
             a, pane = f"B{i}-20261107.a1", f"w1:p{10 + i}"
             self.register(attempt=a, pane=pane, name=f"n{i}", kind="claude")

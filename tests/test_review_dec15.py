@@ -8,9 +8,9 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
-from tests.base import Case
 from handoffs import actions, assess, board, cli, display, hook, ledger, live, observer, paths, spin, transcripts, watch
 from handoffs.herdr import Lookup
+from tests.base import Case
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("HANDOFFS_BIN") or ROOT / "rust/target/release/handoffs")
@@ -58,7 +58,7 @@ class Review(Case):
         self.ledger.append("prompted", attempt)
         self.assertIsNone(self.entry()["idle_since"])
         self.assertIsNone(self.entry()["status"])
-        now = dt.datetime(2026, 12, 15, 12, 1, 1, tzinfo=dt.timezone.utc)
+        now = dt.datetime(2026, 12, 15, 12, 1, 1, tzinfo=dt.UTC)
         entry = {**self.entry(), "prompted_at": "2026-12-15T12:01:00Z", "idle_since": "2026-12-15T12:00:00Z"}
         ev = assess.evaluate(entry, Lookup("live", self.fake.agents["w1:p5"]),
                              {"transcript": None, "transcript_mtime": None, "report": ("none", None), "screen": None},
@@ -103,7 +103,7 @@ class Review(Case):
         st = live.apply(live.new_state("p", "s"), {"hook_event_name": "SubagentStart", "agent_id": "c"},
                         1000, {"agent_tree": True, "tree_ttl_s": 1e20})
         self.assertIn("c", st["children"])
-        now = dt.datetime(2026, 12, 15, 12, 5, 0, tzinfo=dt.timezone.utc)
+        now = dt.datetime(2026, 12, 15, 12, 5, 0, tzinfo=dt.UTC)
         entry = {**self.register(prompted_at="2026-12-15T12:00:00Z"), "idle_since": "2026-12-15T12:00:00Z"}
         agent = {"pane_id": "w1:p5", "name": "codex-x", "agent": "codex", "agent_status": "idle"}
         tr = {"file": "/t", "agent": "codex", "last_reply": None,
@@ -163,9 +163,9 @@ class Review(Case):
         def concurrent_lookup(target):
             self.register(attempt=attempt)
             return lookup(target)
-        with mock.patch.object(self.herdr, "lookup", side_effect=concurrent_lookup):
-            with self.assertRaises(actions.ActionError):
-                actions.adopt("w1:p5", attempt, self.herdr, self.ledger)
+        with mock.patch.object(self.herdr, "lookup", side_effect=concurrent_lookup), \
+                self.assertRaises(actions.ActionError):
+            actions.adopt("w1:p5", attempt, self.herdr, self.ledger)
         att2 = self.register(attempt="pend.a1", pane="w1:p6", name="codex-p", prompted=False)["attempt"]
         self.ledger.append("phase", att2, phase="startup_blocked", detail="trust")
         ledger.keep_prompt(att2, "p")

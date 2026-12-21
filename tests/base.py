@@ -10,9 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from handoffs.herdr import Herdr  # noqa: E402
-from handoffs.ledger import Ledger, now_iso, sha256  # noqa: E402
-from tests.fakes import FakeHerdr  # noqa: E402
+from handoffs.herdr import Herdr
+from handoffs.ledger import Ledger, sha256
+from tests.fakes import FakeHerdr
 
 ENV = ("HANDOFFS_STATE_DIR", "HANDOFFS_CONFIG_DIR", "CLAUDE_PROJECTS", "CODEX_SESSIONS", "AGY_BRAIN",
        "HERDR_WORKSPACE_ID", "HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "HERDR_SOCKET_PATH",

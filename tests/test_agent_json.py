@@ -303,8 +303,13 @@ SCENARIOS = sorted(n for n in dir(Scenarios) if n.startswith("sc_"))
 
 
 def _tests(cls):
+    def make(name):
+        def test(self):
+            getattr(self, name)()
+        return test
+
     for n in SCENARIOS:
-        setattr(cls, "test_" + n[3:], lambda self, n=n: [getattr(self, n)()] and None)
+        setattr(cls, "test_" + n[3:], make(n))
     return cls
 
 

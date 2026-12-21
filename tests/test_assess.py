@@ -5,9 +5,9 @@ report, delayed report; a stale reply from an earlier attempt; transient Herdr f
 import datetime as dt
 import os
 
+from handoffs import assess
 from tests.base import Case, iso, ts
 from tests.fakes import claude_transcript, codex_rollout
-from handoffs import assess
 
 
 class Evaluate(Case):

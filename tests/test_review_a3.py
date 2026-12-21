@@ -10,9 +10,9 @@ import threading
 import time
 import unittest
 
+from handoffs import display, live
 from tests import test_plg_rereview as fixtures
 from tests.base import Case
-from handoffs import display, live, paths
 
 PANE = fixtures.PANE
 

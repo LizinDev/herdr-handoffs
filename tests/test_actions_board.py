@@ -8,9 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.base import Case, iso
 from handoffs import actions, board
 from handoffs.ledger import kept_prompt
+from tests.base import Case, iso
 
 ROOT = Path(__file__).resolve().parent.parent
 A = "HO-20261107.a1"

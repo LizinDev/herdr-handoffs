@@ -8,12 +8,11 @@ launch_pending (blocked on a trust dialog) and then interactive_ready."""
 import datetime as dt
 import os
 
-from tests.base import Case, iso
-from tests.fakes import claude_transcript, codex_rollout
 from handoffs import assess, board, display, hook
-from handoffs.herdr import Lookup
 from handoffs.ledger import Ledger
 from handoffs.observer import Observer
+from tests.base import Case, iso
+from tests.fakes import claude_transcript, codex_rollout
 
 A = "X-20261107.a1"
 
@@ -144,7 +143,7 @@ class Lifecycle(Case):
         self.assertEqual((by["w1:p5"]["state"], by["w1:p5"]["reason"]), ("unknown", "not running"))
         self.assertEqual((by["w1:p6"]["state"], by["w1:p6"]["reason"]), ("needs-you", "startup"))
         self.assertEqual(by["w1:p5"]["session"], "01234567")
-        sel = [i for i, r in enumerate(rws) if r["pane"] == "w1:p5"][0]
+        sel = next(i for i, r in enumerate(rws) if r["pane"] == "w1:p5")
         text = "\n".join(board.render(rws, 140, None, "ascii", sel, now))
         self.assertIn("session 01234567", text)
 
